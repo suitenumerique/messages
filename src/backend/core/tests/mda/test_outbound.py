@@ -1,26 +1,62 @@
 """Tests for the core.mda.outbound module."""
 # pylint: disable=unused-argument,too-many-lines
 
+import logging
 import re
 import socket
 import threading
 import time
-from unittest.mock import MagicMock, call, patch
+from datetime import timedelta
+from unittest.mock import call, patch
 
 from django.conf import settings
 from django.core.cache import cache
 from django.test import TransactionTestCase, override_settings
+from django.utils import timezone
 
-import dns.resolver
 import pytest
 import rest_framework as drf
+from dkim import sign as dkim_sign
 from dkim import verify as dkim_verify
 
 from core import enums, factories, models
 from core.mda import outbound
-from core.mda.outbound_direct import resolve_hostname_ip, send_message_via_mx
-from core.mda.signing import generate_dkim_key, sign_message_dkim
+from core.mda.outbound_direct import (
+    RecipientDomainError,
+    group_recipients_by_mx,
+    resolve_hostname_ip,
+    resolve_mx_records,
+    send_message_via_mx,
+)
+from core.mda.signing import (
+    DKIMSigningError,
+    DKIMTooManyHeadersError,
+    generate_dkim_key,
+    sign_message_dkim,
+)
 from core.mda.smtp import SmtpProxy
+from core.services.dns.resolver import (
+    DNSSECMaterialUnavailableError,
+    DNSSECValidationError,
+    InvalidNameError,
+    NoAnswerError,
+    NXDOMAINError,
+    ServfailError,
+)
+from core.tests.dns_answers import a_answer, mx_answer, txt_answer
+
+
+def _answer(name, rdtype, values):
+    """The resolver's answer for ``values``: ``(preference, exchange)`` pairs
+    for MX, addresses for A. ``None`` is NODATA, an exception is raised."""
+    if values is None:
+        raise NoAnswerError(name, rdtype)
+    if isinstance(values, Exception):
+        raise values
+    if rdtype == "MX":
+        return mx_answer(*[(pref, f"{host}.") for pref, host in values], name=name)
+    return a_answer(*values, name=name)
+
 
 SCHEMA_CUSTOM_ATTRIBUTES = {
     "$schema": "https://json-schema.org/draft/2020-12/schema",
@@ -244,7 +280,52 @@ class TestSendOutboundMessage:
             == 1
         )
 
-    @patch("core.mda.outbound_direct.dns.resolver.resolve")
+    @patch("core.mda.outbound.send_smtp_mail")
+    @override_settings(
+        MTA_OUT_MODE="relay",
+        MTA_OUT_RELAY_HOST="smtp.test:1025",
+        OPENSEARCH_INDEX_THREADS=False,
+    )
+    def test_sent_at_is_stamped_on_the_first_attempt_only(
+        self, mock_smtp_send, draft_message
+    ):
+        """A retry must not restamp ``sent_at``: it orders the thread."""
+        recipients = (
+            "to@example.com",
+            "cc@example.com",
+            "cc2@example.com",
+            "bcc@example2.com",
+        )
+        mock_smtp_send.return_value = {
+            email: {"delivered": False, "error": "Temp refused", "retry": True}
+            for email in recipients
+        }
+
+        outbound.send_message(draft_message)
+        draft_message.refresh_from_db()
+        first_attempt = draft_message.sent_at
+        assert first_attempt is not None
+
+        # The per-message send lock is held for 30 minutes; a real retry runs
+        # in a later task, well after it has expired.
+        cache.clear()
+        mock_smtp_send.return_value = {
+            email: {"delivered": True, "error": None} for email in recipients
+        }
+
+        # Past every recipient's retry_at, so the retry actually sends.
+        later = timezone.now() + timedelta(hours=1)
+        with patch("django.utils.timezone.now", return_value=later):
+            outbound.send_message(draft_message)
+        draft_message.refresh_from_db()
+
+        assert mock_smtp_send.call_count == 2
+        assert set(
+            draft_message.recipients.values_list("delivery_status", flat=True)
+        ) == {enums.MessageDeliveryStatusChoices.SENT_EXTERNAL}
+        assert draft_message.sent_at == first_attempt
+
+    @patch("core.mda.outbound_direct.resolve_answer")
     @patch("core.mda.outbound_direct.send_smtp_mail")
     @override_settings(
         MTA_OUT_MODE="direct",
@@ -300,14 +381,14 @@ class TestSendOutboundMessage:
         def resolve_return_value(domain, record_type, **kwargs):
             lookup_data = {
                 ("example.com", "MX"): [
-                    MagicMock(preference=10, exchange="mx1.example.com"),
-                    MagicMock(preference=15, exchange="mx1-5.example.com"),
-                    MagicMock(preference=20, exchange="mx2.example.com"),
-                    MagicMock(preference=30, exchange="mx3.example.com"),
+                    (10, "mx1.example.com"),
+                    (15, "mx1-5.example.com"),
+                    (20, "mx2.example.com"),
+                    (30, "mx3.example.com"),
                 ],
                 ("example2.com", "MX"): [
-                    MagicMock(preference=10, exchange="mx1.example2.com"),
-                    MagicMock(preference=20, exchange="mx2.example2.com"),
+                    (10, "mx1.example2.com"),
+                    (20, "mx2.example2.com"),
                 ],
                 ("mx1.example.com", "A"): ["1.1.0.9"],
                 ("mx2.example.com", "A"): ["1.2.0.9"],
@@ -316,7 +397,7 @@ class TestSendOutboundMessage:
                 ("mx1.example2.com", "A"): ["2.1.0.9"],
                 ("mx2.example2.com", "A"): ["2.2.0.9"],
             }
-            return lookup_data.get((domain, record_type))
+            return _answer(domain, record_type, lookup_data.get((domain, record_type)))
 
         mock_resolve.side_effect = resolve_return_value
 
@@ -401,7 +482,7 @@ class TestSendOutboundMessage:
             proxy=expected_proxy,
         )
 
-    @patch("core.mda.outbound_direct.dns.resolver.resolve")
+    @patch("core.mda.outbound_direct.resolve_answer")
     @patch("core.mda.outbound_direct.send_smtp_mail")
     @override_settings(
         MTA_OUT_MODE="direct",
@@ -415,10 +496,16 @@ class TestSendOutboundMessage:
         def resolve_return_value(domain, record_type, **kwargs):
             # Without MX records, we should retry on the A record
             if domain == "example2.com" and record_type == "MX":
-                raise dns.resolver.NoAnswer()
-            return {("example.com", "MX"): [], ("example2.com", "A"): ["1.2.0.8"]}[
-                (domain, record_type)
-            ]
+                raise NoAnswerError(domain, record_type)
+            return _answer(
+                domain,
+                record_type,
+                {
+                    # Did not complete: example.com's recipients are retried.
+                    ("example.com", "MX"): ServfailError("example.com", "MX"),
+                    ("example2.com", "A"): ["1.2.0.8"],
+                }[(domain, record_type)],
+            )
 
         mock_resolve.side_effect = resolve_return_value
 
@@ -708,6 +795,79 @@ class TestPrepareOutboundMessageSignature:
         assert (
             "Best regards,\r\nJohn Doe\r\nSoftware Engineer\r\nEngineering" in content
         )
+
+    @pytest.mark.parametrize("raw", [False, True])
+    def test_prepare_outbound_message_refuses_to_send_unsigned(
+        self, raw, user, mailbox_sender, mailbox_access
+    ):
+        """An active DKIM key that cannot sign is a 400, never an unsigned send."""
+        message = factories.MessageFactory(
+            thread=factories.ThreadFactory(),
+            sender=factories.ContactFactory(mailbox=mailbox_sender),
+            is_draft=True,
+            subject="Test Message",
+        )
+        raw_mime = (
+            f"From: {message.sender.email}\r\nTo: to@example.com\r\n"
+            "Subject: Test Message\r\n\r\nHello\r\n"
+        ).encode()
+
+        with (
+            patch(
+                "core.mda.outbound.sign_message_dkim",
+                side_effect=DKIMSigningError("boom"),
+            ),
+            pytest.raises(drf.exceptions.ValidationError, match="DKIM key"),
+        ):
+            outbound.prepare_outbound_message(
+                mailbox_sender,
+                message,
+                "Hello",
+                "<p>Hello</p>",
+                user,
+                raw_mime=raw_mime if raw else None,
+            )
+
+        message.refresh_from_db()
+        assert message.is_draft
+        assert message.blob is None
+
+    @pytest.mark.parametrize("raw", [False, True])
+    def test_too_many_headers_to_sign_is_its_own_400(
+        self, raw, user, mailbox_sender, mailbox_access
+    ):
+        """Not the "DKIM key could not be used" message: the key is fine."""
+        message = factories.MessageFactory(
+            thread=factories.ThreadFactory(),
+            sender=factories.ContactFactory(mailbox=mailbox_sender),
+            is_draft=True,
+            subject="Test Message",
+        )
+        raw_mime = (
+            f"From: {message.sender.email}\r\nTo: to@example.com\r\n"
+            "Subject: Test Message\r\n\r\nHello\r\n"
+        ).encode()
+
+        with (
+            patch(
+                "core.mda.outbound.sign_message_dkim",
+                side_effect=DKIMTooManyHeadersError("201 h= entries, over 200"),
+            ),
+            pytest.raises(
+                drf.exceptions.ValidationError, match="too many header fields"
+            ),
+        ):
+            outbound.prepare_outbound_message(
+                mailbox_sender,
+                message,
+                "Hello",
+                "<p>Hello</p>",
+                user,
+                raw_mime=raw_mime if raw else None,
+            )
+
+        message.refresh_from_db()
+        assert message.is_draft
 
     def test_prepare_outbound_message_without_signature(
         self, user, mailbox_sender, mailbox_access
@@ -1233,7 +1393,7 @@ class TestSendMessageDKIMVerification:
     """Test DKIM verification in send_message."""
 
     @override_settings(MESSAGES_DKIM_VERIFY_OUTGOING=True)
-    @patch("core.mda.signing.dns.resolver.resolve")
+    @patch("core.mda.signing.dkim_dns_txt")
     @patch("core.mda.outbound.send_outbound_message")
     def test_dkim_verification_success(
         self, mock_send_outbound, mock_dns_resolve, mailbox_sender
@@ -1289,15 +1449,11 @@ class TestSendMessageDKIMVerification:
         )
 
         # Mock DNS to return the DKIM public key
-        def mock_dns_resolve_func(query_name, record_type, **kwargs):
+        def mock_dns_resolve_func(query_name, **_):
             expected_fqdn = f"testselector._domainkey.{mailbox_sender.domain.name}"
-            if record_type == "TXT" and query_name == expected_fqdn:
-                mock_answer = MagicMock()
-                mock_answer.strings = [
-                    f"v=DKIM1; k=rsa; p={dkim_key.public_key}".encode()
-                ]
-                return [mock_answer]
-            raise dns.resolver.NoAnswer()
+            if query_name == expected_fqdn:
+                return txt_answer(f"v=DKIM1; k=rsa; p={dkim_key.public_key}")
+            raise NoAnswerError(query_name, "TXT")
 
         mock_dns_resolve.side_effect = mock_dns_resolve_func
 
@@ -1320,7 +1476,7 @@ class TestSendMessageDKIMVerification:
         assert mock_send_outbound.called
 
     @override_settings(MESSAGES_DKIM_VERIFY_OUTGOING=True)
-    @patch("core.mda.signing.dns.resolver.resolve")
+    @patch("core.mda.signing.dkim_dns_txt")
     @patch("core.mda.outbound.send_outbound_message")
     def test_dkim_verification_failure_marks_for_retry(
         self, mock_send_outbound, mock_dns_resolve, mailbox_sender
@@ -1375,7 +1531,7 @@ class TestSendMessageDKIMVerification:
         )
 
         # Mock DNS to fail (no DKIM record found)
-        mock_dns_resolve.side_effect = dns.resolver.NoAnswer()
+        mock_dns_resolve.side_effect = NoAnswerError("selector._domainkey", "TXT")
 
         # Send the message
         outbound.send_message(message)
@@ -1393,7 +1549,62 @@ class TestSendMessageDKIMVerification:
         assert "DKIM verification failed" in recipient.delivery_message
 
     @override_settings(MESSAGES_DKIM_VERIFY_OUTGOING=True)
-    @patch("core.mda.signing.dns.resolver.resolve")
+    @patch("core.mda.signing.dkim_dns_txt")
+    @patch("core.mda.outbound.send_outbound_message")
+    def test_another_domains_valid_signature_is_not_ours(
+        self, mock_send_outbound, mock_dns_resolve, mailbox_sender
+    ):
+        """A valid signature only proves that some domain signed: a raw MIME
+        submission may carry another domain's, which aligns nothing."""
+        sender_contact = factories.ContactFactory(mailbox=mailbox_sender)
+        message = factories.MessageFactory(
+            sender=sender_contact, is_draft=False, is_sender=True
+        )
+        private_key, public_key = generate_dkim_key(key_size=1024)
+        raw_mime = (
+            f"From: {sender_contact.email}\r\nTo: external@other.com\r\n"
+            "Subject: Test\r\n\r\nBody\r\n"
+        ).encode()
+        signed_mime = (
+            dkim_sign(
+                raw_mime,
+                b"s1",
+                b"elsewhere.test",
+                private_key.encode(),
+                include_headers=[b"From", b"To", b"Subject"],
+            )
+            + raw_mime
+        )
+        message.blob = factories.BlobFactory(
+            mailbox=mailbox_sender, content=signed_mime, content_type="message/rfc822"
+        )
+        message.save()
+        recipient = factories.MessageRecipientFactory(
+            message=message,
+            contact=factories.ContactFactory(
+                mailbox=mailbox_sender, email="external@other.com"
+            ),
+            type=models.MessageRecipientTypeChoices.TO,
+        )
+
+        def _dns(query_name, **_):
+            if query_name == "s1._domainkey.elsewhere.test":
+                return txt_answer(f"v=DKIM1; k=rsa; p={public_key}")
+            raise NoAnswerError(query_name, "TXT")
+
+        mock_dns_resolve.side_effect = _dns
+
+        outbound.send_message(message)
+
+        mock_send_outbound.assert_not_called()
+        recipient.refresh_from_db()
+        assert recipient.delivery_status == enums.MessageDeliveryStatusChoices.RETRY
+        assert "DKIM verification failed" in recipient.delivery_message
+        # The signature itself verifies: only the domain check refused it.
+        assert outbound.verify_message_dkim(signed_mime) == "elsewhere.test"
+
+    @override_settings(MESSAGES_DKIM_VERIFY_OUTGOING=True)
+    @patch("core.mda.signing.dkim_dns_txt")
     @patch("core.mda.outbound.deliver_inbound_message")
     def test_dkim_verification_skipped_for_internal_recipients(
         self, mock_deliver_inbound, mock_dns_resolve, mailbox_sender
@@ -1552,6 +1763,24 @@ def _create_spf_test_message(mailbox_sender):
 
 
 @pytest.mark.django_db
+@pytest.mark.parametrize("require", [False, True])
+def test_outgoing_dkim_check_passes_require_dnssec(mailbox_sender, require):
+    """The DNSSEC sub-option reaches the outgoing self-check."""
+    message, _, _, _, _ = _create_spf_test_message(mailbox_sender)
+    with (
+        override_settings(
+            MESSAGES_DKIM_VERIFY_OUTGOING=True,
+            MESSAGES_DKIM_VERIFY_OUTGOING_REQUIRE_DNSSEC=require,
+        ),
+        patch("core.mda.outbound.verify_message_dkim", return_value=None) as verify,
+        patch("core.mda.outbound.send_outbound_message") as mock_send,
+    ):
+        outbound.send_message(message)
+    assert verify.call_args.kwargs == {"require_dnssec": require}
+    mock_send.assert_not_called()
+
+
+@pytest.mark.django_db
 class TestSendMessageSPFCheck:
     """Test SPF check in send_message."""
 
@@ -1560,7 +1789,7 @@ class TestSendMessageSPFCheck:
         cache.clear()
 
     @override_settings(MESSAGES_SPF_CHECK_OUTGOING=True)
-    @patch("core.services.dns.check.dns.resolver.resolve")
+    @patch("core.services.dns.check.resolve_answer")
     @patch("core.mda.outbound.send_outbound_message")
     def test_spf_check_failure_marks_for_retry(
         self, mock_send_outbound, mock_dns_resolve, mailbox_sender
@@ -1569,7 +1798,7 @@ class TestSendMessageSPFCheck:
         message, _, _, recipient, _ = _create_spf_test_message(mailbox_sender)
 
         # DNS returns no SPF record → check_spf_status returns False
-        mock_dns_resolve.side_effect = dns.resolver.NXDOMAIN()
+        mock_dns_resolve.side_effect = NXDOMAINError(mailbox_sender.domain.name)
 
         outbound.send_message(message)
 
@@ -1583,7 +1812,7 @@ class TestSendMessageSPFCheck:
         MESSAGES_DNS_RECORDS='[{"target":"","type":"txt",'
         '"value":"v=spf1 ip4:1.2.3.4 -all"}]',
     )
-    @patch("core.services.dns.check.dns.resolver.resolve")
+    @patch("core.services.dns.check.resolve_answer")
     @patch("core.mda.outbound.send_outbound_message")
     def test_spf_check_success_sends_message(
         self, mock_send_outbound, mock_dns_resolve, mailbox_sender
@@ -1593,12 +1822,8 @@ class TestSendMessageSPFCheck:
 
         def resolve_side_effect(name, record_type):
             if name == mailbox_sender.domain.name:
-                rr = MagicMock()
-                rr.strings = (b"v=spf1 ip4:1.2.3.4 -all",)
-                answer = MagicMock()
-                answer.rrset = [rr]
-                return answer
-            raise dns.resolver.NXDOMAIN()
+                return txt_answer("v=spf1 ip4:1.2.3.4 -all", name=name)
+            raise NXDOMAINError(name, record_type)
 
         mock_dns_resolve.side_effect = resolve_side_effect
         mock_send_outbound.return_value = {"external@other.com": {"delivered": True}}
@@ -1615,7 +1840,7 @@ class TestSendMessageSPFCheck:
         mock_send_outbound.return_value = {"external@other.com": {"delivered": True}}
 
         # No DNS mock needed — SPF check should not run
-        with patch("core.services.dns.check.dns.resolver.resolve") as mock_resolve:
+        with patch("core.services.dns.check.resolve_answer") as mock_resolve:
             outbound.send_message(message)
             # check_spf_status should not have been called
             assert not mock_resolve.called
@@ -1872,37 +2097,37 @@ class TestOutboundDirectSSRF:
     direct-delivery worker connect there.
     """
 
-    @patch("core.mda.outbound_direct.dns.resolver.resolve")
+    @patch("core.mda.outbound_direct.resolve_answer")
     def test_resolve_hostname_ip_rejects_internal(self, mock_resolve):
         """An MX host whose only A record is internal yields no IP (skipped)."""
-        mock_resolve.return_value = ["10.0.0.5"]
+        mock_resolve.return_value = _answer("mx.evil.test", "A", ["10.0.0.5"])
         assert resolve_hostname_ip("mx.evil.test") is None
 
-    @patch("core.mda.outbound_direct.dns.resolver.resolve")
+    @patch("core.mda.outbound_direct.resolve_answer")
     def test_resolve_hostname_ip_allows_public(self, mock_resolve):
         """A public A record is accepted and returned."""
-        mock_resolve.return_value = ["93.184.216.34"]
+        mock_resolve.return_value = _answer("mx.good.test", "A", ["93.184.216.34"])
         assert resolve_hostname_ip("mx.good.test") == "93.184.216.34"
 
-    @patch("core.mda.outbound_direct.dns.resolver.resolve")
+    @patch("core.mda.outbound_direct.resolve_answer")
     def test_resolve_hostname_ip_skips_internal_returns_public(self, mock_resolve):
         """Multi-A: the internal record is skipped, the public one is used."""
-        mock_resolve.return_value = ["10.0.0.5", "93.184.216.34"]
+        mock_resolve.return_value = _answer(
+            "mx.mixed.test", "A", ["10.0.0.5", "93.184.216.34"]
+        )
         assert resolve_hostname_ip("mx.mixed.test") == "93.184.216.34"
 
     @patch("core.mda.outbound_direct.send_smtp_mail")
-    @patch("core.mda.outbound_direct.dns.resolver.resolve")
+    @patch("core.mda.outbound_direct.resolve_answer")
     def test_send_via_mx_never_dials_internal_mx(self, mock_resolve, mock_smtp_send):
         """End to end: a domain whose MX → internal IP triggers no SMTP connect."""
 
         def resolve_side_effect(name, record_type, **kwargs):
             data = {
-                ("evil.test", "MX"): [
-                    MagicMock(preference=10, exchange="mx.evil.test"),
-                ],
+                ("evil.test", "MX"): [(10, "mx.evil.test")],
                 ("mx.evil.test", "A"): ["10.0.0.5"],
             }
-            return data.get((name, record_type))
+            return _answer(name, record_type, data.get((name, record_type)))
 
         mock_resolve.side_effect = resolve_side_effect
 
@@ -1945,3 +2170,154 @@ class TestOutboundDirectAddressLiteral:
         assert statuses["other@nomx.test"]["retry"] is True
         mock_resolve_mx.assert_called_once_with("nomx.test")
         mock_smtp_send.assert_not_called()
+
+
+class TestOutboundDirectSettledDomain:
+    """A recipient domain DNS settles as taking no mail fails at once,
+    instead of being retried for the whole backoff window."""
+
+    @pytest.mark.parametrize(
+        ("error", "message"),
+        [
+            (NXDOMAINError("gone.test", "MX"), "Domain gone.test does not exist"),
+            (
+                InvalidNameError("gone.test", "a label exceeds 63 octets"),
+                "Domain gone.test does not exist",
+            ),
+        ],
+    )
+    @patch("core.mda.outbound_direct.send_smtp_mail")
+    @patch("core.mda.outbound_direct.resolve_answer")
+    def test_missing_domain_is_a_permanent_failure(
+        self, mock_resolve, mock_smtp_send, error, message
+    ):
+        """No connection, ``retry`` false, for every recipient of the domain."""
+        mock_resolve.side_effect = error
+
+        statuses = send_message_via_mx(
+            "from@ours.test", ["a@gone.test", "b@gone.test"], b"raw mime"
+        )
+
+        expected = {"delivered": False, "error": message, "retry": False}
+        assert statuses == {"a@gone.test": expected, "b@gone.test": expected}
+        mock_smtp_send.assert_not_called()
+        # One lookup per domain, not per recipient.
+        mock_resolve.assert_called_once_with("gone.test", "MX")
+
+    @patch("core.mda.outbound_direct.send_smtp_mail")
+    @patch("core.mda.outbound_direct.resolve_answer")
+    def test_null_mx_is_a_permanent_failure(self, mock_resolve, mock_smtp_send):
+        """RFC 7505: a lone "0 ." MX says the domain accepts no mail."""
+        mock_resolve.return_value = mx_answer((0, "."), name="nomail.test")
+
+        statuses = send_message_via_mx("from@ours.test", ["a@nomail.test"], b"mime")
+
+        assert statuses["a@nomail.test"] == {
+            "delivered": False,
+            "error": "Domain nomail.test accepts no mail (null MX)",
+            "retry": False,
+        }
+        mock_smtp_send.assert_not_called()
+
+    @patch("core.mda.outbound_direct.resolve_answer")
+    def test_null_mx_beside_a_real_one_is_not_null(self, mock_resolve):
+        """Only a lone "." exchange is a null MX."""
+        mock_resolve.return_value = mx_answer(
+            (0, "."), (10, "mx.mixed.test."), name="mixed.test"
+        )
+
+        assert resolve_mx_records("mixed.test") == [(0, ""), (10, "mx.mixed.test")]
+
+    @patch("core.mda.outbound_direct.send_smtp_mail")
+    @patch("core.mda.outbound_direct.resolve_answer")
+    def test_incomplete_lookup_is_still_retried(self, mock_resolve, mock_smtp_send):
+        """SERVFAIL settles nothing: retried, as before."""
+        mock_resolve.side_effect = ServfailError("flaky.test", "MX")
+
+        statuses = send_message_via_mx("from@ours.test", ["a@flaky.test"], b"mime")
+
+        assert statuses["a@flaky.test"]["retry"] is True
+        mock_smtp_send.assert_not_called()
+
+    @patch("core.mda.outbound_direct.resolve_answer")
+    def test_grouping_records_the_settled_error(self, mock_resolve):
+        """The error travels with the domain's group, without MX records."""
+        mock_resolve.side_effect = NXDOMAINError("gone.test", "MX")
+
+        grouped = group_recipients_by_mx(["a@gone.test"])
+
+        assert grouped["gone.test"]["error"] == "Domain gone.test does not exist"
+        assert grouped["gone.test"]["mx_records"] == []
+
+    @patch("core.mda.outbound_direct.resolve_answer")
+    def test_resolve_mx_records_raises_for_a_missing_domain(self, mock_resolve):
+        """Not an empty list, which means "retry"."""
+        mock_resolve.side_effect = NXDOMAINError("gone.test", "MX")
+
+        with pytest.raises(RecipientDomainError):
+            resolve_mx_records("gone.test")
+
+
+@pytest.fixture(name="outbound_direct_caplog")
+def fixture_outbound_direct_caplog(caplog):
+    """Capture WARNING and above from ``core.mda.outbound_direct`` only."""
+    caplog.set_level(logging.WARNING, logger="core.mda.outbound_direct")
+    yield caplog
+
+
+class TestOutboundDirectDNSSEC:
+    """A signed zone whose signatures do not verify names no mail server."""
+
+    @patch("core.mda.outbound_direct.resolve_answer")
+    def test_bogus_mx_zone_yields_no_records(
+        self, mock_resolve, outbound_direct_caplog
+    ):
+        """No A-record fallback for a zone we could not validate.
+
+        The log line is asserted because the generic handler also returns no
+        records: only the message tells tampering from misconfiguration.
+        """
+        mock_resolve.side_effect = DNSSECValidationError(
+            "evil.test", "MX", "signature expired"
+        )
+
+        assert resolve_mx_records("evil.test") == []
+        assert (
+            "DNSSEC validation failed for MX of evil.test"
+            in outbound_direct_caplog.text
+        )
+
+    @patch("core.mda.outbound_direct.resolve_answer")
+    def test_unretrievable_dnssec_material_is_not_reported_as_tampering(
+        self, mock_resolve, outbound_direct_caplog
+    ):
+        """A DNSKEY we could not fetch is transient, not an attack."""
+        mock_resolve.side_effect = DNSSECMaterialUnavailableError("slow.test", "DNSKEY")
+
+        assert resolve_mx_records("slow.test") == []
+
+        # Our own wording: the catch-all logs ``str(exc)``, which starts with
+        # the same words, so a looser check passes with this branch deleted.
+        records = outbound_direct_caplog.records
+        assert len(records) == 1
+        assert "Could not retrieve DNSSEC material for MX of slow.test" in (
+            records[0].getMessage()
+        )
+        assert records[0].levelname == "WARNING"
+        assert "validation failed" not in outbound_direct_caplog.text
+
+    @patch("core.mda.outbound_direct.send_smtp_mail")
+    @patch("core.mda.outbound_direct.resolve_answer")
+    def test_send_via_mx_does_not_dial_on_bogus_zone(
+        self, mock_resolve, mock_smtp_send
+    ):
+        mock_resolve.side_effect = DNSSECValidationError(
+            "evil.test", "MX", "signature expired"
+        )
+
+        statuses = send_message_via_mx(
+            "from@ours.test", ["victim@evil.test"], b"raw mime"
+        )
+
+        mock_smtp_send.assert_not_called()
+        assert statuses["victim@evil.test"]["delivered"] is False

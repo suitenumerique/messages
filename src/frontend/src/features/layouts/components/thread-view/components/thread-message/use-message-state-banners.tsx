@@ -21,7 +21,8 @@ export const useMessageStateBanners = (message: Message): ThreadMessageBannerIte
 
     // 'none' = we couldn't verify the sender (missing DKIM, no upstream auth
     // data); 'fail' = explicit DMARC disavowal from the sender's domain, i.e.
-    // almost certainly a forgery.
+    // almost certainly a forgery; 'weak' = the sender's domain signed it, but
+    // with a key too short to trust.
     const senderAuth = message.stmsg_headers?.['sender-auth'];
     // The stored message exists but the server cannot turn it back into
     // content, so every field renders blank.
@@ -60,6 +61,13 @@ export const useMessageStateBanners = (message: Message): ThreadMessageBannerIte
             key: "unverified-sender",
             type: "warning",
             children: <p>{t("This contact's identity could not be verified. Proceed with caution.")}</p>,
+        });
+    }
+    if (senderAuth === 'weak') {
+        banners.push({
+            key: "weak-sender",
+            type: "warning",
+            children: <p>{t("The sender's domain uses a signing key too weak to prove this message comes from it. Proceed with caution.")}</p>,
         });
     }
     if (isUnreadable) {

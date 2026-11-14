@@ -1231,7 +1231,7 @@ describe('MailHelper', () => {
         expect(MailHelper.getSuspiciousReplyToAddresses({ sender, reply_to, stmsg_headers: {} })).toEqual([]);
       });
 
-      it.each(['none', 'fail'])('should flag the Reply-To addresses other than a sender whose authentication is %p', (senderAuth) => {
+      it.each(['none', 'fail', 'weak'])('should flag the Reply-To addresses other than a sender whose authentication is %p', (senderAuth) => {
         const message = { sender, reply_to, stmsg_headers: { 'sender-auth': senderAuth } };
         expect(MailHelper.getSuspiciousReplyToAddresses(message)).toEqual([{ name: null, email: 'alice@examp1e.com' }]);
       });

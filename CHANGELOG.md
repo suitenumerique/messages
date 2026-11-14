@@ -33,6 +33,32 @@ and this project adheres to
   `MESSAGES_REFUSED_RECIPIENTS_MAX_PER_DOMAIN` (300) per domain. The MTA now
   sends the SMTP context (sender, client address, HELO) with each recipient
   check.
+- `inbound_auth: "native"` now evaluates SPF (RFC 7208) and DMARC (RFC 7489)
+  locally, so it can flag forged mail without rspamd. SPF allows 30 DNS
+  lookups like rspamd, instead of the RFC's 10. A trusted ARC sealer's
+  `dmarc=pass` overrides the forgery verdict for forwarded mail
+- `SPAM_CONFIG["inbound_auth_shadow"]` evaluates a second sender-auth backend
+  and logs its verdict next to the primary one, to compare them on real traffic
+- `DNS_RESOLVER_BACKEND` selects the system stub resolver (default) or a
+  recursive, DNSSEC-validating resolver for every DNS lookup.
+  `DNS_RESOLVER_CACHE_MAX_TTL`, `DNS_RESOLVER_CACHE_NEGATIVE_TTL` and
+  `DNS_RESOLVER_CACHE_FAILURE_TTL` (SERVFAIL and timeouts, 30 s) bound the
+  Redis cache used for SPF, DMARC and inbound DKIM key lookups
+- `MESSAGES_THREADING_MIN_SENDER_AUTH` (default `unverified`): an inbound
+  message marked forged no longer joins an existing thread
+- `MTA_OUT_RELAY_TLS_SECURITY_LEVEL` sets the TLS level of the relay leg
+  apart from the direct-MX one
+- `MESSAGES_DKIM_VERIFY_OUTGOING_REQUIRE_DNSSEC` refuses our own DKIM key when
+  its lookup is not DNSSEC-secure (needs `DNS_RESOLVER_BACKEND=recursive`)
+- The send toast says when a message reached only some recipients, is still
+  being delivered, failed for everyone or was cancelled
+- `DNS_RESOLVER_INBOUND_AUTH_BUDGET` bounds the DNS time native inbound auth
+  spends on one message
+- `MESSAGES_DKIM_RSA_KEY_SIZE` sets the RSA key length of new DKIM keys
+  (default 2048)
+- `MESSAGES_DKIM_VERIFY_MIN_RSA_KEY_SIZE` sets the minimum RSA key length a
+  DKIM signature or ARC seal needs to be trusted (default 1024, 2048
+  recommended)
 
 ### Changed
 
@@ -41,6 +67,57 @@ and this project adheres to
 - Keycloak 26.8.2 rejects Admin REST API tokens without the `kc-admin-api`
   client scope: add it as a default scope to the service account client. The
   dev realm adds it to `rest-api`; an existing dev database needs a reset
+- With `MESSAGES_DKIM_VERIFY_OUTGOING`, the outgoing self-check also requires
+  the verified signature to come from the sending mailbox's domain: a raw
+  MIME submission could carry another domain's valid one. A composed message
+  is sent from the mailbox chosen at send time, so its `From` always aligns
+- Subjects are compared ignoring any short reply/forward prefix, list tags and
+  whitespace when threading, and an all-prefix subject no longer matches
+  every other one
+- `sent_at` is stamped on the first send attempt only, so retries no longer
+  move a message in its thread
+- The relay leg follows `MTA_OUT_SMTP_TLS_SECURITY_LEVEL` only until
+  `MTA_OUT_RELAY_TLS_SECURITY_LEVEL` is set (deprecated, a startup warning
+  says so)
+
+- Refuse to send (HTTP 400) when a domain has an active DKIM key that fails to
+  sign, instead of sending unsigned
+- Native DKIM alignment follows the sender's published `adkim` mode (relaxed
+  by default) instead of always requiring an exact domain match
+- Verify every DKIM signature of an inbound message whose domain can align
+  with `From` (up to 5), not only the topmost one
+- The DNS check reads SPF/DKIM/DMARC records with RFC-conformant parsing
+- In `rspamd`, `arc` and `authentication-results` modes, a DKIM pass verifies
+  the sender only when its signing domain aligns with `From`, and a failing
+  extra signature no longer cancels it
+- A DMARC lookup failure or a broken DMARC record shows the message as
+  unverified, in every mode: `DMARC_DNSFAIL` and `DMARC_BAD_POLICY` (rspamd),
+  `dmarc=temperror` and `dmarc=permerror` (arc, authentication-results; they
+  read as forged before), and a failed `_dmarc` lookup in native mode (an
+  aligned DKIM signature verified before)
+- Inbound DKIM key lookups go through the shared DNS cache
+- DKIM and ARC verification refuse ed25519 keys (RFC 8463), a local policy
+  following the December 2026 NSA post-quantum advisory, keys in testing mode
+  (`t=y`), keys for another
+  service than email and keys excluding `sha256` in `h=`, like an absent key.
+  A key listing several services (`s=email:tlsrpt`) is accepted
+- An inbound message whose From domain signed it with a valid signature, but
+  with an RSA key below `MESSAGES_DKIM_VERIFY_MIN_RSA_KEY_SIZE`, shows a "weak
+  key" warning (`postmark["auth"] = "weak"`, native mode) instead of passing.
+  ARC seals and our outgoing self-check refuse such a key
+- A DKIM key lookup whose DNSSEC validation fails makes the signature
+  `temperror` (unverified) instead of `fail`, which could read as forged
+- Outgoing DKIM signatures cover every header field except trace fields, and
+  also sign the absence of any extra copy, so adding a header breaks them.
+  `Sender` and `Resent-*` are signed only as present: mailing lists and
+  redirects add them. A message whose signature would list more than 200
+  header fields is refused (HTTP 400): our verifier refuses such a signature
+- A recipient domain that does not exist, or publishes a null MX (RFC 7505),
+  fails at once instead of being retried for days
+- A recipient's delivery status that fails to save is tried once more, so a
+  transient database error no longer makes the retry task send it again
+- The DNS check reports a DMARC record with a lower `pct` or `t=y` as
+  insecure, and an SPF record with a tab between terms as incorrect
 - Bump Caddy to 2.11.9 in the Keycloak image, the frontend image and the
   Scalingo post-frontend deploy script
 - Bump Node to 24.22.3, ESLint to 10, TypeScript to 6 and the other npm
@@ -76,6 +153,10 @@ and this project adheres to
 
 - The DSFR theme jar `dsfr-2.3.4.jar`. A realm that selected the `DSFR` theme
   must select `lst-dsfr` once after the upgrade
+- Automated DNS provisioning (`dns_provision` command, the admin "Provision DNS
+  records" button and the Scaleway provider). `DNS_DEFAULT_PROVIDER` and
+  `DNS_SCALEWAY_*` now only log a warning. Messages checks DNS, it no longer
+  writes it
 
 ### Security
 
@@ -85,6 +166,8 @@ and this project adheres to
 - Caddy 2.11.9 carries go-jose 4.1.6, which closes GHSA-mgcc-cww5-fp2q; the
   2.11.7 release binary shipped the affected 4.1.5. The FastCGI fixes of
   2.11.8 and 2.11.9 do not apply: neither proxy runs PHP
+- Add recursive-resolver 0.3.0 (fixes DNSSEC validation bypasses of earlier
+  versions) and bump dnspython to 2.9.2 (CVE-2026-128089)
 - The Keycloak image removes `emSign ECC Root CA - G3` from the Java trust
   store after the eMudhra intermediate CA compromise of October 2026. The
   Comodo `AAA Certificate Services` root is already absent from the base image
@@ -100,6 +183,39 @@ and this project adheres to
 - pymta refuses Unicode format characters in envelope addresses (bidi
   overrides, zero-width space, BOM, soft hyphen), which only change how an
   address is displayed. The zero-width joiner and non-joiner stay accepted
+- A message composed in a mailbox the user can only edit, then sent from
+  another mailbox of the same domain, now goes out from the sending mailbox
+  instead of keeping the draft's From
+- Native DKIM verification ignores signatures whose `h=` does not sign
+  `From`, whose `l=` does not cover the whole body or that use `rsa-sha1`, and
+  refuses oversized keys
+- A message with several `From` header fields is never shown as verified: the
+  UI showed the first one while a DKIM signature could cover another
+- DKIM-Signature and ARC headers over 8 KB, or with more than 200 `h=`
+  entries, are refused before dkimpy checks them: its regexes are quadratic
+  and one header could hold a worker for minutes
+- A forged message can no longer escape the "forged" verdict with junk DKIM
+  signatures: a selector that cannot form a DNS name is a `fail`, and
+  From-domain signatures past the cap of 5 are `permerror`, both instead of
+  `temperror`. An aligned SPF `permerror` is a DMARC fail, not undecided
+  (RFC 7489 6.6.2): the void-lookup limit depends on the client IP
+- ARC trust is decided on the outermost `ARC-Seal` `d=`, which must equal the
+  `ARC-Message-Signature` `d=`. A valid AMS from a trusted sealer under
+  someone else's seal no longer lets a rewritten `ARC-Authentication-Results`
+  cancel the forged verdict
+- `Authentication-Results` comments are scrubbed with nesting and escaped
+  parentheses, so text after an inner comment is no longer read as a result
+- A DKIM signature dkimpy fails on with an unexpected error (`i=` equal to
+  `d=`, a `t=` of thousands of digits) is `permerror`, not `temperror`: a
+  junk signature no longer turns a forged message into an unverified one
+- A message holding a CR not followed by LF has no DKIM signature or ARC
+  chain counted: dkimpy and the parser that displays it would read different
+  headers, which let a valid signature cover a hidden `From`
+- A message repeating a header field that may occur once (`Subject`,
+  `Content-Type`, `Reply-To`, ...) is never shown as verified, as for `From`
+- ARC sealer keys get the DKIM key size cap, and both refuse an RSA public
+  exponent over 256 bits: a sender-chosen key could hold a worker for
+  minutes of pure-Python RSA
 
 
 ## [0.10.0] - 2026-09-29

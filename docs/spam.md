@@ -19,7 +19,7 @@ mail, runs these steps in order:
 3. **Hardcoded rules** — deterministic `header_match` rules **and** `arc_verdict`
    relay-trust rules from config.
 4. **rspamd** — native `/checkv2` scan.
-5. **Inbound authentication** — DKIM/DMARC verdict (SPF indirectly).
+5. **Inbound authentication**: DKIM/DMARC verdict (SPF feeds DMARC).
 6. **After-spam webhooks** (`message.delivering`, then `message.delivered`).
 
 Each step returns a `Decision` (`CONTINUE` / `RETRY` / `DROP`) and may set the
@@ -111,6 +111,7 @@ global → mail domain. (A future enhancement could add a per-mailbox layer.)
 | `rspamd_url`     | string | Base URL of the rspamd HTTP endpoint (`/checkv2` is appended). Omit to disable rspamd. |
 | `rspamd_auth`    | string | Optional value for the `Authorization` header sent to rspamd. |
 | `inbound_auth`   | string | Sender-auth backend: `native`, `rspamd`, `arc`, or `authentication-results`. Omit/empty to disable DKIM/DMARC checks. |
+| `inbound_auth_shadow` | string | A second sender-auth backend evaluated and logged only, for comparison (see [Shadow evaluation](#shadow-evaluation)). |
 | `trusted_relays` | int    | Number of sender-side `Received`/`Authentication-Results` blocks to trust, counting from the boundary our own MTA prepends. Default `0` (trust only our own hop). Raise this when a fixed upstream gateway sits in front. Not used by `inbound_auth: "arc"`. |
 | `trusted_arc_sealers` | list | ARC sealer `d=` allowlist. **Fail closed: `[]` (or absent) trusts nothing** — you must list your sealers. Used by `inbound_auth: "arc"` and by `arc_verdict` rules, and enables the ARC `RETRY`-on-DNS-failure hold (see [ARC relay-trust](#arc-relay-trust)). |
 | `rules`          | list   | Ordered rules — `header_match` / `header_match_regex` **or** `arc_verdict` trust conditions — with action `spam` / `ham` / `drop` (see below). |
@@ -133,15 +134,17 @@ verdict, stored in `postmark["auth"]` and surfaced in the UI (below):
 - `fail` → the message is a likely **forgery** (DMARC fail).
 - `none` → the sender's identity **could not be verified** (DKIM not passing,
   no enforceable DMARC).
+- `weak` (`native` only) → the From domain **signed it with a key too weak to
+  trust**: an aligned signature verifies, but only with an RSA key below
+  `MESSAGES_DKIM_VERIFY_MIN_RSA_KEY_SIZE`.
 - verified → nothing recorded (no banner).
 
 The backend is selected by `SPAM_CONFIG["inbound_auth"]`:
 
-- **`native`** — verify the DKIM signature locally (crypto + DNS) and require
-  strict alignment between the signing `d=` domain and the `From:` domain. Never
-  returns `fail` (no DMARC policy lookup); worst case is `none`.
+- **`native`**: full local DKIM + SPF + DMARC evaluation, no rspamd needed.
+  See [Native mode](#native-mode-dkim--spf--dmarc).
 - **`rspamd`** — read DKIM/DMARC **symbols** from the rspamd `/checkv2` result
-  (reusing the spam-step scan). Verdict precedence: `fail` > `pass` > `none`.
+  (reusing the spam-step scan).
 - **`arc`** — read `dkim=`/`dmarc=` from the `ARC-Authentication-Results` that a
   **trusted sealer** cryptographically sealed (RFC 8617). Plaintext headers are
   never read; an unsealed or untrusted-sealed message is `none`. See
@@ -153,17 +156,169 @@ The backend is selected by `SPAM_CONFIG["inbound_auth"]`:
 
 ### rspamd symbol → outcome (mode `rspamd`)
 
-| Check | Symbols → `pass`        | Symbols → `fail`                                                             | Symbols → `none`          |
-|-------|-------------------------|------------------------------------------------------------------------------|---------------------------|
-| DKIM  | `R_DKIM_ALLOW`          | `R_DKIM_REJECT`, `R_DKIM_PERMFAIL`, `R_DKIM_TEMPFAIL`, `DKIM_INVALID`         | `R_DKIM_NA`, `DKIM_NA`    |
-| DMARC | `DMARC_POLICY_ALLOW`    | `DMARC_POLICY_REJECT`, `DMARC_POLICY_QUARANTINE`, `DMARC_BAD_POLICY`          | `DMARC_NA`                |
+| Check | Symbols → `pass`        | Symbols → `fail`                                                             | Symbols → `undecided` | Symbols → `none`          |
+|-------|-------------------------|------------------------------------------------------------------------------|-----------------------|---------------------------|
+| DKIM  | `R_DKIM_ALLOW`, aligned | `R_DKIM_REJECT`, `R_DKIM_PERMFAIL`, `R_DKIM_TEMPFAIL`, `DKIM_INVALID`         |                       | `R_DKIM_NA`, `DKIM_NA`, unaligned `R_DKIM_ALLOW` |
+| DMARC | `DMARC_POLICY_ALLOW`    | `DMARC_POLICY_REJECT`, `DMARC_POLICY_QUARANTINE`                              | `DMARC_DNSFAIL`, `DMARC_BAD_POLICY` | `DMARC_NA` |
 
-Final rule: a DMARC `fail` yields **forged** (`auth = "fail"`); otherwise if DKIM
-is not `pass`, **unverified** (`auth = "none"`); otherwise verified.
+In `arc` and `authentication-results` modes, `dmarc=temperror` and
+`dmarc=permerror` are `undecided`.
 
-> **SPF is not surfaced as a standalone verdict.** It only influences
-> classification indirectly through rspamd scoring (the envelope is forwarded to
-> rspamd). The user-facing auth verdict is DKIM + DMARC only.
+DMARC: `fail` wins over `undecided`, which wins over `pass`, which wins over
+`none`. DKIM is `pass` when one
+valid signature **aligns** with the `From:` domain (relaxed: same
+organizational domain), whatever other signatures say: a mailing list breaking
+an extra signature must not hide the author's. The signing domain is read from
+the `R_DKIM_ALLOW` options in `rspamd` mode, and from the `header.d` (or
+`header.i`) of the same `dkim=pass` result in `arc` and
+`authentication-results` modes; a pass with no signing domain is not aligned.
+
+In `rspamd` and `authentication-results` modes, which DKIM keys are trusted
+is the upstream verifier's call, not `MESSAGES_DKIM_VERIFY_MIN_RSA_KEY_SIZE`:
+rspamd accepts ed25519 keys, RSA keys of 1024 bits or more, and keys in
+testing mode (`t=y`) or for any service type (`s=`), with no option to change
+that.
+
+Final rule (every backend): a DMARC `fail` yields **forged** (`auth = "fail"`);
+otherwise an aligned signature that only verifies with a short RSA key yields
+**weak** (`auth = "weak"`, native mode); otherwise if DMARC is `undecided` or
+DKIM is not an aligned `pass`, **unverified** (`auth = "none"`); otherwise
+verified. A DMARC lookup that
+failed, or a broken record, is not a forgery, but it does not tell us the
+`adkim` the domain asks for. A message with several `From:` domains, or a
+repeated header field that may occur only once (`From:`, `Sender:`,
+`Reply-To:`, `To:`, `Cc:`, `Bcc:`, `Subject:`, `Date:`, `Message-ID:`,
+`In-Reply-To:`, `References:`, `MIME-Version:`, `Content-Type:`,
+`Content-Transfer-Encoding:`), is never verified: the UI shows the first
+field, while a DKIM signature covers the last one. Apart from `From:`, the
+From domain is still evaluated, so a DMARC fail still shows as forged.
+
+> **SPF is not surfaced as a standalone verdict.** It feeds DMARC (natively in
+> `native` mode, inside rspamd in `rspamd` mode). The user-facing auth verdict
+> is DKIM + DMARC only.
+
+### Native mode (DKIM + SPF + DMARC)
+
+Everything is computed in the backend; every DNS lookup goes through the
+resolver selected by `DNS_RESOLVER_BACKEND` (see [env.md](./env.md#dns-resolution)).
+
+- **DKIM**: only `DKIM-Signature`s whose `d=` shares the From domain's
+  organizational domain are verified: no other can align, and each costs a
+  key lookup that would eat into the DNS budget before the DMARC lookup. Up
+  to 5 of them per message; those past the cap are reported `permerror`
+  unchecked, so junk signatures cannot make a forgery undecided. Each yields
+  `pass` /
+  `fail` / `temperror` (key lookup did not complete, or its DNSSEC
+  validation failed: bogus data is not the owner's key, but no proof of an
+  absent one either) / `policy` / `permerror`. Only RSA keys are trusted. An
+  ed25519 key (RFC 8463; a local policy following the December 2026 NSA
+  post-quantum advisory), an RSA key
+  below 1024 bits (RFC 8301), a key in testing mode (`t=y`, RFC 6376 3.6.1),
+  one whose `s=` lists neither `*` nor `email`, one whose `h=` excludes
+  `sha256`, a key over 8192-bit RSA size, or an RSA public exponent that is
+  even, below 3 or over 256 bits (verification is pure Python) is
+  refused like an absent key: the
+  signature is `fail`, so a junk signature pointing at such a key cannot make
+  a forgery undecided. An RSA key from 1024 bits up to
+  `MESSAGES_DKIM_VERIFY_MIN_RSA_KEY_SIZE` (excluded) is still checked: a
+  signature that verifies with it is `policy` (RFC 8601: not acceptable to
+  us), one that does not is `fail`. A signature is `permerror` without any key
+  lookup when its header does not parse, when `h=` does not sign `From` (it
+  could be replayed under any From), when it uses `rsa-sha1` (RFC 8301), or
+  when it is too
+  costly for dkimpy to check: a header over 8 KB or more than 200 `h=`
+  entries (rspamd allows 1000, too slow in Python). It is `permerror` too
+  when it verifies but its `l=` does not cover the whole body (the rest is
+  unsigned), when dkimpy chokes on it in a way it does not report as a failed
+  signature, and every signature is when the message holds a CR not
+  followed by LF: dkimpy and the parser that displays the message would
+  then read different headers. A selector that cannot
+  form a DNS name (non-ASCII, label over 63 octets) is `fail`, not
+  `temperror`. Key lookups go through the shared DNS
+  cache. The DKIM outcome is `pass` only for a passing signature whose `d=`
+  **aligns** with
+  the `From:` domain, in the `adkim` mode the From domain's DMARC record asks
+  for (relaxed by default: same organizational domain, per the Public Suffix
+  List). A `From:` with several distinct domains, or a repeated header field
+  that may occur once, is never verified (RFC 7489 6.6.1).
+- **SPF**: RFC 7208 `check_host()` on the SMTP envelope: client IP, MAIL FROM
+  (or HELO for a null sender). Evaluated only for mail our MTA received
+  (`origin == "mta"`), and **skipped when `trusted_relays` > 0**: the SMTP peer is
+  then the upstream gateway, not the sender. The `exp` modifier is never
+  fetched. Limits are enforced as `permerror` (30 DNS-querying terms like
+  rspamd, where RFC 7208 says 10, so a record rspamd passes is not called
+  forged after switching; 2 terms with a void lookup, an `mx` term counting
+  once however many of its hosts lack an address; 10 MX hosts). SPF stops
+  starting lookups after 20 s (`temperror`);
+  the whole native evaluation (DKIM, SPF, DMARC) stops starting lookups
+  after `DNS_RESOLVER_INBOUND_AUTH_BUDGET` (30 s), so a slow nameserver holds a
+  worker for at most that plus one `DNS_RESOLVER_MAX_RESOLUTION_TIME`. A
+  lookup SPF tolerates failing (a `ptr` name) still ends in `temperror` once
+  that budget is spent. ARC is verified apart (see
+  [ARC relay-trust](#arc-relay-trust)), bounded by its own cap of 8 key
+  lookups. Names built from a macro that changes with each message
+  (`%{s}`, `%{l}`, `%{i}`, `%{p}`, `%{h}`) bypass the shared DNS cache.
+  SPF only runs when it can change the verdict: the From domain enforces
+  quarantine or reject, no aligned DKIM signature passed or is `temperror`, and
+  the MAIL FROM (or HELO) domain aligns with From. Otherwise it is skipped and
+  shows as `spf=None` in the `Native auth:` log line.
+- **DMARC**: RFC 7489, policy discovered at `_dmarc.<From domain>`, then at
+  its organizational domain (where `sp` applies). Passes on an aligned passing
+  DKIM signature **or** an aligned SPF `pass` (`aspf`).
+
+| DMARC evaluation | Native DMARC outcome |
+|---|---|
+| aligned DKIM or SPF pass | `pass` |
+| fail, requested policy `quarantine` / `reject` | `fail` → **forged** |
+| fail, requested policy `none` (or an invalid or missing `p`, or an invalid `sp` / `np`: RFC 9989 4.10) | `none` |
+| no aligned pass, but an aligned `policy` signature (verifies with a short RSA key) | `undecided` → **weak** (the domain signed it, we do not trust its key) |
+| undecided: the policy lookup, or an aligned signature's key lookup, did not complete; aligned SPF is `temperror` (a `permerror` is not temporary, RFC 7489 6.6.2, as in rspamd); SPF was not evaluated (no SMTP peer, or `trusted_relays` > 0) | `undecided` → **unverified** (never forged on something we could not establish) |
+| no DMARC record, or more than one | none: DKIM alone decides |
+
+The requested policy is deterministic: `pct` below 100 and RFC 9989's `t=y` are
+read as "not selected", i.e. the next weaker policy (`reject` → `quarantine`,
+`quarantine` → `none`). So `p=reject; pct=10` still flags, `p=quarantine; pct=50`
+does not.
+
+A DMARC pass through aligned SPF alone, with no aligned DKIM signature, is
+shown as `none` (unverified), not verified: the final rule above wants DKIM,
+the same as in `rspamd` mode.
+
+> **These two choices are provisional** and may evolve once native mode has
+> been compared with rspamd on real traffic (see
+> [Shadow evaluation](#shadow-evaluation)).
+
+**Forwarded mail.** Mailing lists and forwarders break SPF by design and DKIM
+often, so legitimate forwarded mail from a `p=reject` domain fails DMARC on
+arrival (most lists rewrite `From:` to avoid exactly this). When
+`trusted_arc_sealers` is set, a `dmarc=pass` sealed by a trusted sealer
+overrides the forgery verdict (RFC 7489 6.7, "trusted forwarder"): the message
+is then `none` (unverified) rather than forged. The sealed
+`ARC-Authentication-Results` must carry exactly one `dmarc=` result, and its
+`header.from` must be our From domain. The chain is verified once per message,
+by the pipeline's ARC step, whenever its outermost sealer is on the allowlist;
+the override only reads it for a message that would otherwise be forged.
+
+**DNS volume.** SPF, DMARC and inbound DKIM key answers are about third-party
+senders, so they are cached in Redis for their TTL, capped by
+`DNS_RESOLVER_CACHE_MAX_TTL` (default 300 s); NXDOMAIN/NODATA for
+`DNS_RESOLVER_CACHE_NEGATIVE_TTL` (60 s); SERVFAIL and timeouts for
+`DNS_RESOLVER_CACHE_FAILURE_TTL` (30 s, RFC 9520), except a timeout cut short
+by `DNS_RESOLVER_INBOUND_AUTH_BUDGET`. The outbound check of our own DKIM key
+is not cached.
+
+### Shadow evaluation
+
+`SPAM_CONFIG["inbound_auth_shadow"]` names a second mode evaluated after the
+primary one. Its verdict is only logged, never stored or shown:
+
+```
+Inbound auth shadow: message=<id> rspamd=verified native=fail MISMATCH
+```
+
+Use it to compare `native` against `rspamd` on real traffic before switching
+(`{"inbound_auth": "rspamd", "inbound_auth_shadow": "native"}`). A shadow
+error is logged and does not affect delivery.
 
 ## ARC relay-trust
 
@@ -177,7 +332,14 @@ off one allowlist, `trusted_arc_sealers`:
   match). **Fail closed:** `[]` (or absent) trusts *nothing* — anyone can
   produce a valid ARC seal, so you must list the sealers you trust. Trust is
   granted only when the chain is `cv=pass` **and** the outermost sealer is on
-  the allowlist.
+  the allowlist. The sealer is the outermost `ARC-Seal` `d=`, and the
+  `ARC-Message-Signature` of that instance must carry the same `d=`: only the
+  seal covers the `ARC-Authentication-Results`, so a trusted AMS under
+  someone else's seal vouches for nothing (as in rspamd). ARC headers over
+  8 KB are refused unverified, and so is a message holding a CR not followed
+  by LF. Sealer keys follow the DKIM key rules of native mode (no ed25519,
+  `MESSAGES_DKIM_VERIFY_MIN_RSA_KEY_SIZE`, no testing mode, size and exponent
+  caps): a refused key leaves the chain untrusted, without a hold.
 
 The result is a **binary verdict** (`core/mda/arc.py`):
 
@@ -212,9 +374,11 @@ indeterminate and matches **neither** verdict.
 ### DNS failures hold, they don't fail open
 
 `dnsfail` is an **internal, transient** signal — never an `arc_verdict` value. A
-key-record lookup that doesn't complete (timeout / SERVFAIL / NXDOMAIN / empty)
-is **indeterminate**, not a forgery — NXDOMAIN in particular can be transient
-(negative caching after a fresh publish, a zone mid-reload). Because we only
+key-record lookup that doesn't complete (timeout / SERVFAIL) is
+**indeterminate**, not a forgery. A *settled* answer (NXDOMAIN, NODATA, a name
+that cannot be formed, a selector with no key record) is not held: the seal can
+never validate, so it is `untrusted` at once. At most 8 key lookups are made
+per message; past that, lookups are refused as "no key". Because we only
 verify seals from a listed sealer, a `dnsfail` only ever arises for a message
 **claiming one of your trusted sealers**. Such a message is held for retry
 (`Decision.RETRY`) by the `arc` pipeline step — never delivered unverified,
@@ -435,11 +599,12 @@ JSONField; legacy `X-StMsg-*` MIME headers are also merged for old messages).
 |--------|----------|-------------------------|------|
 | **Forged sender** | error | `sender-auth == "fail"` | "This message failed sender authentication and is likely a forgery. Do not trust it." |
 | **Unverified sender** | warning | `sender-auth == "none"` | "This contact's identity could not be verified. Proceed with caution." |
+| **Weak signature** | warning | `sender-auth == "weak"` | "The sender's domain uses a signing key too weak to prove this message comes from it. Proceed with caution." |
 | **Processing failed** | error | `processing-failed` truthy | "This message was delivered without our usual safety checks. Please review it with caution." |
 | **Suspected spam** | warning | `spam == "likely"` / `"possible"` | "This message is likely spam…" / "This message may be spam. Review it with caution." |
 
 The sender chip also shows an icon + tooltip: a `warning` icon for unverified
-and a `gpp_bad` icon for forged senders.
+and weak senders, and a `gpp_bad` icon for forged senders.
 
 ### How each warning maps to the pipeline
 
@@ -478,8 +643,10 @@ spam of its thread, the thread leaves Junk.
 
 - **rspamd learn feedback** from the report-as-spam button (#509).
 - **Per-mailbox** spam configuration (currently global → maildomain only).
-- **SPF** as a standalone user-visible verdict (today it only feeds rspamd
-  scoring; the surfaced auth verdict is DKIM + DMARC).
+- **SPF** as a standalone user-visible verdict (it feeds DMARC; the surfaced
+  auth verdict is DKIM + DMARC).
+- **RFC 9989** DNS Tree Walk for organizational-domain discovery, and its
+  `np` / `psd` tags (native mode uses the Public Suffix List, like rspamd).
 
 ## Implementation map
 
@@ -488,6 +655,10 @@ spam of its thread, the thread leaves Junk.
 | Pipeline assembly, rspamd action mapping, deferral constants | `core/mda/inbound_pipeline.py` |
 | rspamd `/checkv2` client, hardcoded header rules | `core/mda/spam.py` |
 | DKIM/DMARC verdict, rspamd symbol table, AR parsing | `core/mda/inbound_auth.py` |
+| Native SPF (`check_host()`) | `core/mda/spf.py` |
+| Native DMARC discovery and evaluation | `core/mda/dmarc.py` |
+| DKIM signing and per-signature verification | `core/mda/signing.py` |
+| DNS resolver backends and shared answer cache | `core/services/dns/resolver.py` |
 | Task wrapper, internal/selfcheck short-circuit, force-delivery | `core/mda/inbound_tasks.py` |
 | Webhook dispatch, phases, `is_spam` override, result cache | `core/mda/dispatch_webhooks.py` |
 | `SPAM_CONFIG` resolution (`get_spam_config`) | `core/models.py` (`MailDomain`) |

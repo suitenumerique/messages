@@ -87,4 +87,8 @@ describe("useMessageStateBanners", () => {
     it("should tell a forged sender from an unverified one", () => {
         expect(getBannerKeys({ stmsg_headers: { "sender-auth": "fail" } })).toEqual(["forged-sender"]);
     });
+
+    it("should tell a sender signing with a weak key", () => {
+        expect(getBannerKeys({ stmsg_headers: { "sender-auth": "weak" } })).toEqual(["weak-sender"]);
+    });
 });

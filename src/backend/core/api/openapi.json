@@ -8905,6 +8905,16 @@
                     "value"
                 ]
             },
+            "DeliveryStatusEnum": {
+                "type": "string",
+                "enum": [
+                    "completed",
+                    "partial",
+                    "pending",
+                    "failed",
+                    "cancelled"
+                ]
+            },
             "DeliveryStatusUpdateResponse": {
                 "type": "object",
                 "properties": {
@@ -11791,6 +11801,50 @@
                 },
                 "required": [
                     "task_id"
+                ]
+            },
+            "SendMessageTaskResult": {
+                "type": "object",
+                "description": "TaskStatusResponse.result of a send task once it succeeded.",
+                "properties": {
+                    "message_id": {
+                        "type": "string"
+                    },
+                    "success": {
+                        "type": "boolean"
+                    },
+                    "delivery_status": {
+                        "$ref": "#/components/schemas/DeliveryStatusEnum"
+                    },
+                    "recipients": {
+                        "type": "object",
+                        "properties": {
+                            "delivered": {
+                                "type": "integer"
+                            },
+                            "failed": {
+                                "type": "integer"
+                            },
+                            "cancelled": {
+                                "type": "integer"
+                            },
+                            "pending": {
+                                "type": "integer"
+                            }
+                        },
+                        "required": [
+                            "delivered",
+                            "failed",
+                            "cancelled",
+                            "pending"
+                        ]
+                    }
+                },
+                "required": [
+                    "message_id",
+                    "success",
+                    "delivery_status",
+                    "recipients"
                 ]
             },
             "SourceEnum": {
