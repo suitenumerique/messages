@@ -27,6 +27,8 @@ and this project adheres to
 - Apply the calendar replies (iTIP `REPLY`) received by email to the
   organizer's event on the CalDAV server, when `CALDAV_ITIP_REPLY_ENABLED`
   is set (off by default)
+- Route inbound mail to several Messages instances from one pymta, by
+  recipient domain (`PYMTA_TENANTS_FILE`)
 
 ### Changed
 
