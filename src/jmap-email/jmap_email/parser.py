@@ -23,6 +23,7 @@ import logging
 import re
 import unicodedata
 from collections import Counter, defaultdict
+from collections.abc import Iterator
 from datetime import datetime
 from datetime import timezone as dt_timezone
 from email import policy as email_policy
@@ -38,6 +39,7 @@ from email.utils import (
     getaddresses,
     parsedate_to_datetime,
 )
+from itertools import pairwise
 from typing import Any, cast
 
 from .addresses import is_valid_addr_spec
@@ -545,9 +547,9 @@ def _comment_ate_the_angle_addr(source: str, name: str) -> bool:
     position and whose *name* holds the mailbox they actually own.
 
     That is CVE-2023-27043 reached by another route:
-    :func:`_pick_best_address` defends the multi-tuple form by taking
-    the last plausible tuple, but here the bogus tuple is the only one
-    there is. A consumer keying allow/deny, DMARC alignment or contact
+    :func:`_pick_best_address` defends the multi-tuple form by keeping
+    the tuple of the angle-addr, but here the bogus tuple is the only
+    one there is. A consumer keying allow/deny, DMARC alignment or contact
     identity off the parsed address would attribute the message to an
     address the sender merely named. Both conditions are required so
     that a quoted display name legitimately containing an angle-addr
@@ -556,7 +558,7 @@ def _comment_ate_the_angle_addr(source: str, name: str) -> bool:
     return bool(_ANGLE_ADDR_RE.search(name)) and _has_unclosed_comment(source)
 
 
-def _pick_best_address(parsed) -> tuple[str, str] | None:
+def _pick_best_address(mailbox: str, parsed) -> tuple[str, str] | None:
     """Pick the most-likely-intended address from a getaddresses result.
 
     Stdlib's lenient splitter emits multiple ``(name, addr)`` tuples
@@ -567,15 +569,53 @@ def _pick_best_address(parsed) -> tuple[str, str] | None:
     logic that trusts ``parsed[0]`` would route mail to ``foo@evil.com``
     instead of ``real@you.com``.
 
-    Prefer the LAST tuple with a plausible address — it corresponds
-    to the trailing angle-addr in the wire input, which is the
-    authoritative addr-spec under RFC 5322 §3.4.
+    When *mailbox* gives more than one tuple and has an angle-addr, keep
+    the tuple of that angle-addr. It is the authoritative addr-spec
+    under RFC 5322 §3.4, and DMARC checks read it. The tuples come in
+    the order of the input, so the angle-addr is not always the last
+    one: ``<attacker@evil.co> victim@bank.com``. When the angle-addr is
+    not one clear address, for example ``<a@b.c> <d@e.f>``, the result
+    is None. Otherwise, prefer the last tuple with a plausible address.
     """
+    if len(parsed) > 1 and "<" in mailbox:
+        angle_addr = _angle_addr(mailbox)
+        matches = [
+            (raw_name, raw_addr)
+            for raw_name, raw_addr in parsed
+            if angle_addr and raw_addr == angle_addr
+        ]
+        return matches[-1] if matches else None
     candidate: tuple[str, str] | None = None
     for raw_name, raw_addr in parsed:
         if _is_plausible_addr(raw_addr):
             candidate = (raw_name, raw_addr)
     return candidate
+
+
+def _angle_addr(mailbox: str) -> str | None:
+    """Return the address of the one top-level angle-addr of *mailbox*.
+
+    The result is None when *mailbox* has no closed angle-addr, more
+    than one, or one that does not give exactly one plausible address.
+    An obsolete source route (RFC 5322 §4.4) goes away:
+    ``<@relay.test:user@example.com>`` gives ``user@example.com``.
+    """
+    spans = _angle_addr_spans(mailbox)
+    if len(spans) != 1:
+        return None
+    start, end = spans[0]
+    inner = mailbox[start + 1 : end]
+    if inner.lstrip().startswith("@"):
+        colon = next((i for i, char in _top_level_chars(inner) if char == ":"), -1)
+        if colon < 0:
+            return None
+        inner = inner[colon + 1 :]
+    try:
+        tuples = getaddresses([f"<{inner}>"], strict=False)
+    except RecursionError:
+        return None
+    addrs = [addr for _name, addr in tuples if _is_plausible_addr(addr)]
+    return addrs[0] if len(addrs) == 1 else None
 
 
 def parse_address(
@@ -658,7 +698,7 @@ def parse_address(
     if not parsed:
         return ("", address_str.strip()) if lenient else ("", "")
 
-    best = _pick_best_address(parsed)
+    best = _pick_best_address(address_str, parsed)
     if best is None:
         return ("", address_str.strip()) if lenient else ("", "")
 
@@ -676,12 +716,70 @@ def _last_separator_index(value: str, limit: int) -> int:
     Cutting at those leaves a fragment that re-parses into an address
     nobody sent — ``a@[1,2]`` cut at its comma yields ``a@[1]``.
     """
+    separators = _separator_indexes(value, limit)
+    return separators[-1] if separators else -1
+
+
+def _split_mailboxes(value: str) -> list[str]:
+    """Split a mailbox list at its top-level commas."""
+    bounds = [-1, *_separator_indexes(value, len(value)), len(value)]
+    return [value[start + 1 : end] for start, end in pairwise(bounds)]
+
+
+def _separator_indexes(value: str, limit: int) -> list[int]:
+    """Indexes of the top-level mailbox-list commas before *limit*.
+
+    A comma inside a closed angle-addr is part of the mailbox. An
+    obsolete source route (RFC 5322 §4.4) has one:
+    ``<@a.test,@b.test:u@c.test>``. An unclosed ``<`` does not hide the
+    mailboxes after it. When *limit* cuts the value, the ``>`` can come
+    after the cut, so the commas after an open ``<`` do not count.
+    """
+    separators: list[int] = []
+    # Commas after an open "<". None when no "<" is open.
+    pending: list[int] | None = None
+    for index, char in _top_level_chars(value, limit):
+        if pending is None:
+            if char == "<":
+                pending = []
+            elif char == ",":
+                separators.append(index)
+        elif char == ">":
+            pending = None
+        elif char == ",":
+            pending.append(index)
+    if pending and limit >= len(value):
+        separators.extend(pending)
+    return separators
+
+
+def _angle_addr_spans(value: str) -> list[tuple[int, int]]:
+    """Return ``(start, end)`` of each closed top-level angle-addr.
+
+    ``start`` is the index of ``<`` and ``end`` the index of ``>``.
+    """
+    spans: list[tuple[int, int]] = []
+    start = -1
+    for index, char in _top_level_chars(value):
+        if char == "<" and start < 0:
+            start = index
+        elif char == ">" and start >= 0:
+            spans.append((start, index))
+            start = -1
+    return spans
+
+
+def _top_level_chars(value: str, limit: int | None = None) -> Iterator[tuple[int, str]]:
+    """Yield ``(index, char)`` for each top-level char before *limit*.
+
+    A char inside a quoted-string, a domain-literal or a comment is not
+    top-level. Their delimiters are not top-level either.
+    """
     in_quote = False
     in_literal = False
     comment_depth = 0
-    last = -1
     index = 0
-    end = min(len(value), limit)
+    end = len(value) if limit is None else min(len(value), limit)
     while index < end:
         char = value[index]
         if char == "\\" and (in_quote or comment_depth):
@@ -702,10 +800,9 @@ def _last_separator_index(value: str, limit: int) -> int:
             in_literal = True
         elif char == "(":
             comment_depth = 1
-        elif char == ",":
-            last = index
+        else:
+            yield index, char
         index += 1
-    return last
 
 
 def parse_addresses(
@@ -789,16 +886,28 @@ def _parse_addresses_ex(
         if not addresses_str:
             return [], truncated  # Empty group like "undisclosed-recipients:;"
 
-    try:
-        parsed = getaddresses([addresses_str], strict=False)
-    except RecursionError:
-        # Defense vs CVE-2002-1337 Sendmail-crackaddr-shape inputs:
-        # stdlib's ``_parseaddr.getcomment`` recurses without bound
-        # on nested ``(...)`` comments and can blow Python's recursion
-        # limit. Degrade to empty rather than letting the error
-        # propagate.
-        logger.warning("RecursionError in getaddresses; returning empty list")
-        return [], truncated
+    parsed: list[tuple[str, str]] = []
+    for mailbox in _split_mailboxes(addresses_str):
+        try:
+            tuples = getaddresses([mailbox], strict=False)
+        except RecursionError:
+            # Defense vs CVE-2002-1337 Sendmail-crackaddr-shape inputs:
+            # stdlib's ``_parseaddr.getcomment`` recurses without bound
+            # on nested ``(...)`` comments and can blow Python's recursion
+            # limit. Degrade to empty rather than letting the error
+            # propagate.
+            logger.warning("RecursionError in getaddresses; returning empty list")
+            return [], truncated
+        # One mailbox can give more than one tuple. In
+        # ``victim@bank.com <attacker@evil.co>`` the display name looks
+        # like an address. A DMARC check reads the angle-addr, so a
+        # consumer that keys on the first tuple trusts an address that
+        # the sender only named. Keep the angle-addr, as
+        # :func:`parse_address` does.
+        if len(tuples) > 1 and "<" in mailbox:
+            best = _pick_best_address(mailbox, tuples)
+            tuples = [best] if best else []
+        parsed.extend(tuples)
 
     result: list[tuple[str, str]] = []
     for raw_name, raw_addr in parsed:
