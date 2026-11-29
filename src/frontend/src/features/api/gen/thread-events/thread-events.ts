@@ -219,8 +219,8 @@ export function useThreadsEventsList<
 
 For ASSIGN/UNASSIGN, delegates to the service layer which owns the
 idempotence rules, edit-rights validation and the undo window.
-For IM, persists the event via the serializer and then re-syncs
-MENTION rows.
+For IM, persists the event via the serializer, re-syncs MENTION
+rows and creates the per-reader unread IM rows.
 
 Returns 204 when the service decides nothing was new (every
 assignee already assigned, full UNASSIGN absorbed by undo, …).
@@ -828,6 +828,126 @@ export const useThreadsEventsDestroy = <
   TContext
 > => {
   const mutationOptions = getThreadsEventsDestroyMutationOptions(options);
+
+  return useMutation(mutationOptions, queryClient);
+};
+/**
+ * Mark the current user's unread MENTION and IM on this ThreadEvent as read.
+
+Supersedes ``read-mention`` (kept for already-deployed clients): one
+call acknowledges both the mention and the unread comment. Returns
+204 even when nothing was unread (idempotent).
+ */
+export type threadsEventsReadPartialUpdateResponse204 = {
+  data: void;
+  status: 204;
+};
+
+export type threadsEventsReadPartialUpdateResponse404 = {
+  data: void;
+  status: 404;
+};
+
+export type threadsEventsReadPartialUpdateResponseSuccess =
+  threadsEventsReadPartialUpdateResponse204 & {
+    headers: Headers;
+  };
+export type threadsEventsReadPartialUpdateResponseError =
+  threadsEventsReadPartialUpdateResponse404 & {
+    headers: Headers;
+  };
+
+export type threadsEventsReadPartialUpdateResponse =
+  | threadsEventsReadPartialUpdateResponseSuccess
+  | threadsEventsReadPartialUpdateResponseError;
+
+export const getThreadsEventsReadPartialUpdateUrl = (
+  threadId: string,
+  id: string,
+) => {
+  return `/api/v1.0/threads/${threadId}/events/${id}/read/`;
+};
+
+export const threadsEventsReadPartialUpdate = async (
+  threadId: string,
+  id: string,
+  options?: RequestInit,
+): Promise<threadsEventsReadPartialUpdateResponse> => {
+  return fetchAPI<threadsEventsReadPartialUpdateResponse>(
+    getThreadsEventsReadPartialUpdateUrl(threadId, id),
+    {
+      ...options,
+      method: "PATCH",
+    },
+  );
+};
+
+export const getThreadsEventsReadPartialUpdateMutationOptions = <
+  TError = ErrorType<void>,
+  TContext = unknown,
+>(options?: {
+  mutation?: UseMutationOptions<
+    Awaited<ReturnType<typeof threadsEventsReadPartialUpdate>>,
+    TError,
+    { threadId: string; id: string },
+    TContext
+  >;
+  request?: SecondParameter<typeof fetchAPI>;
+}): UseMutationOptions<
+  Awaited<ReturnType<typeof threadsEventsReadPartialUpdate>>,
+  TError,
+  { threadId: string; id: string },
+  TContext
+> => {
+  const mutationKey = ["threadsEventsReadPartialUpdate"];
+  const { mutation: mutationOptions, request: requestOptions } = options
+    ? options.mutation &&
+      "mutationKey" in options.mutation &&
+      options.mutation.mutationKey
+      ? options
+      : { ...options, mutation: { ...options.mutation, mutationKey } }
+    : { mutation: { mutationKey }, request: undefined };
+
+  const mutationFn: MutationFunction<
+    Awaited<ReturnType<typeof threadsEventsReadPartialUpdate>>,
+    { threadId: string; id: string }
+  > = (props) => {
+    const { threadId, id } = props ?? {};
+
+    return threadsEventsReadPartialUpdate(threadId, id, requestOptions);
+  };
+
+  return { mutationFn, ...mutationOptions };
+};
+
+export type ThreadsEventsReadPartialUpdateMutationResult = NonNullable<
+  Awaited<ReturnType<typeof threadsEventsReadPartialUpdate>>
+>;
+
+export type ThreadsEventsReadPartialUpdateMutationError = ErrorType<void>;
+
+export const useThreadsEventsReadPartialUpdate = <
+  TError = ErrorType<void>,
+  TContext = unknown,
+>(
+  options?: {
+    mutation?: UseMutationOptions<
+      Awaited<ReturnType<typeof threadsEventsReadPartialUpdate>>,
+      TError,
+      { threadId: string; id: string },
+      TContext
+    >;
+    request?: SecondParameter<typeof fetchAPI>;
+  },
+  queryClient?: QueryClient,
+): UseMutationResult<
+  Awaited<ReturnType<typeof threadsEventsReadPartialUpdate>>,
+  TError,
+  { threadId: string; id: string },
+  TContext
+> => {
+  const mutationOptions =
+    getThreadsEventsReadPartialUpdateMutationOptions(options);
 
   return useMutation(mutationOptions, queryClient);
 };

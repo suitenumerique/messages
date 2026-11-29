@@ -331,6 +331,28 @@
     border-color: var(--c--contextuals--border--semantic--contextual--primary);
 }
 
+// Holds the unread dot and, right below it, the unread-comment dot. The
+// comment dot is taken out of the flow so the unread dot keeps the exact
+// same position whether a thread has unread comments or not.
+.thread-item__indicators {
+    position: relative;
+    flex-shrink: 0;
+    display: flex;
+}
+
+.thread-item__comment-indicator {
+    --size: 0.375rem;
+    position: absolute;
+    top: calc(100% + var(--c--globals--spacings--4xs));
+    left: 0;
+    width: var(--size);
+    height: var(--size);
+    border-radius: 50%;
+    box-sizing: border-box;
+    background-color: var(--c--contextuals--background--semantic--error--primary);
+    border: 0.5px solid var(--c--contextuals--border--semantic--error--primary);
+}
+
 .thread-item__content {
     display: flex;
     flex-direction: row;

@@ -446,6 +446,9 @@ class UserEventTypeChoices(models.TextChoices):
 
     MENTION = "mention", "Mention"
     ASSIGN = "assign", "Assign"
+    # Per-user "you have not seen this internal comment yet" notification,
+    # created for every user who can read the thread except the author.
+    IM = "im", "Instant message"
 
 
 def user_event_type_choices():

@@ -6,7 +6,7 @@ import { ThreadEvent, isCondensed, groupSystemEvents, CollapsedEventsGroup } fro
 import { ThreadEventInput } from "./components/thread-event-input"
 import { useMailboxContext, TimelineItem, isThreadEvent } from "@/features/providers/mailbox"
 import useRead from "@/features/message/use-read"
-import useMentionRead from "@/features/message/use-mention-read"
+import useThreadEventRead from "@/features/message/use-thread-event-read"
 import { useDebounceCallback } from "@/hooks/use-debounce-callback"
 import { useIsSharedContext } from "@/hooks/use-is-shared-context"
 import { useVisibilityObserver } from "@/hooks/use-visibility-observer"
@@ -38,6 +38,13 @@ import { Icon } from "@/features/ui/components/icon";
  * for the IntersectionObserver to ignore content hidden behind it.
  */
 const STICKY_HEADER_FALLBACK_HEIGHT = 56;
+
+/**
+ * Whether the current user has not read this thread event yet: an internal
+ * comment they have not seen, or one that mentions them.
+ */
+const isUnreadEvent = (event: ThreadEventModel): boolean =>
+    event.has_unread_im === true || event.has_unread_mention === true;
 
 type MessageWithDraftChild = Message & {
     draft_message?: Message;
@@ -114,9 +121,9 @@ const ThreadViewComponent = ({ threadItems, mailboxId, thread, showTrashedMessag
     const { isReady, reset, hasBeenInitialized, setHasBeenInitialized } = useThreadViewContext();
     // Refs for all unread messages
     const unreadRefs = useRef<Record<string, HTMLElement | null>>({});
-    // Refs for thread events with unread mentions
-    const mentionRefs = useRef<Record<string, HTMLElement | null>>({});
-    const { markMentionsRead } = useMentionRead(thread.id);
+    // Refs for thread events the user has not read yet (comment or mention)
+    const unreadEventRefs = useRef<Record<string, HTMLElement | null>>({});
+    const { markEventsRead } = useThreadEventRead(thread.id);
     // Collapse runs of 3+ consecutive non-IM events between messages/IMs
     // behind a progressive-disclosure toggle. Short runs stay inline so we
     // don't hide metadata when there's little of it — pattern borrowed from
@@ -126,10 +133,10 @@ const ThreadViewComponent = ({ threadItems, mailboxId, thread, showTrashedMessag
     const messages = useMemo(() => threadItems.filter(item => item.type === 'message').map(item => item.data as MessageWithDraftChild), [threadItems]);
     const unreadMessageIds = useMemo(() => messages.filter((m) => m.is_unread).map((m) => m.id), [messages]);
     const draftMessageIds = useMemo(() => messages.filter((m) => m.draft_message).map((m) => m.id), [messages]);
-    const unreadMentionEventIds = useMemo(() =>
+    const unreadEventIds = useMemo(() =>
         threadItems
             .filter((item): item is Extract<typeof item, { type: 'event' }> =>
-                item.type === 'event' && (item.data as ThreadEventModel).has_unread_mention === true
+                item.type === 'event' && isUnreadEvent(item.data as ThreadEventModel)
             )
             .map(item => item.data.id),
         [threadItems]
@@ -165,26 +172,26 @@ const ThreadViewComponent = ({ threadItems, mailboxId, thread, showTrashedMessag
         return map;
     }, [threadItems]);
 
-    // Mention IDs accumulated across debounce windows. The intersection
+    // Unread event IDs accumulated across debounce windows. The intersection
     // observer can fire several times within the 150ms window; using a ref
     // (instead of a value passed to the debounced callback) preserves earlier
     // batches that would otherwise be overwritten by the trailing-edge debounce.
-    const pendingMentionIdsRef = useRef<Set<string>>(new Set());
-    // Mentions already PATCHed during this thread session. `useMentionRead`
+    const pendingEventIdsRef = useRef<Set<string>>(new Set());
+    // Events already PATCHed during this thread session. `useThreadEventRead`
     // intentionally does not update the thread events cache (to keep the
     // "Mentioned" badge visible for the whole session), so an event stays in
-    // `unreadMentionEventIds` until the next natural refetch. Without this
+    // `unreadEventIds` until the next natural refetch. Without this
     // guard, scrolling back onto a flagged event would re-enqueue it on every
     // visibility pass and trigger redundant PATCH + stats invalidations.
     // Cleared on thread switch via the cleanup effect below.
-    const sentMentionIdsRef = useRef<Set<string>>(new Set());
-    const flushPendingMentions = useCallback(() => {
-        if (pendingMentionIdsRef.current.size === 0) return;
-        const ids = [...pendingMentionIdsRef.current];
-        pendingMentionIdsRef.current.clear();
-        markMentionsRead(ids);
-    }, [markMentionsRead]);
-    const debouncedFlushMentions = useDebounceCallback(flushPendingMentions, 150);
+    const sentEventIdsRef = useRef<Set<string>>(new Set());
+    const flushPendingEvents = useCallback(() => {
+        if (pendingEventIdsRef.current.size === 0) return;
+        const ids = [...pendingEventIdsRef.current];
+        pendingEventIdsRef.current.clear();
+        markEventsRead(ids);
+    }, [markEventsRead]);
+    const debouncedFlushEvents = useDebounceCallback(flushPendingEvents, 150);
     const isThreadTrashed = stats.trashed === stats.total;
     const isThreadArchived = stats.archived === stats.total;
     // Anywhere in the trash view — even on a partially trashed thread —
@@ -274,23 +281,23 @@ const ThreadViewComponent = ({ threadItems, mailboxId, thread, showTrashedMessag
     });
 
     /**
-     * Mark mentions as read when their ThreadEvent scrolls into view.
-     * IDs are accumulated through `pendingMentionIdsRef` so several batches
+     * Mark comments and mentions as read when their ThreadEvent scrolls into view.
+     * IDs are accumulated through `pendingEventIdsRef` so several batches
      * within the same debounce window are flushed together.
      */
     useVisibilityObserver({
         enabled: isReady,
-        ids: unreadMentionEventIds,
-        refs: mentionRefs,
+        ids: unreadEventIds,
+        refs: unreadEventRefs,
         rootRef,
         topOffset,
         onVisible: (entry) => {
             const eventId = entry.target.getAttribute('data-event-id');
             if (!eventId) return;
-            if (sentMentionIdsRef.current.has(eventId)) return;
-            sentMentionIdsRef.current.add(eventId);
-            pendingMentionIdsRef.current.add(eventId);
-            debouncedFlushMentions();
+            if (sentEventIdsRef.current.has(eventId)) return;
+            sentEventIdsRef.current.add(eventId);
+            pendingEventIdsRef.current.add(eventId);
+            debouncedFlushEvents();
         },
     });
 
@@ -319,7 +326,7 @@ const ThreadViewComponent = ({ threadItems, mailboxId, thread, showTrashedMessag
                     if (item.type === 'message') {
                         return (item.data as MessageWithDraftChild).is_unread;
                     }
-                    return (item.data as ThreadEventModel).has_unread_mention === true;
+                    return isUnreadEvent(item.data as ThreadEventModel);
                 });
                 if (firstUnreadItem) {
                     selector = firstUnreadItem.type === 'message'
@@ -409,8 +416,8 @@ const ThreadViewComponent = ({ threadItems, mailboxId, thread, showTrashedMessag
     useEffect(() => () => {
         reset();
         setEditingEvent(null);
-        pendingMentionIdsRef.current.clear();
-        sentMentionIdsRef.current.clear();
+        pendingEventIdsRef.current.clear();
+        sentEventIdsRef.current.clear();
     }, [thread.id]);
 
     return (
@@ -497,13 +504,13 @@ const ThreadViewComponent = ({ threadItems, mailboxId, thread, showTrashedMessag
                                 onDelete={handleEventDelete}
                                 isCondensed={isCondensed(eventData, prevEvent)}
                                 // `hasUnreadMention` is group-aware so the badge surfaces on the
-                                // condensed root, but `mentionRef` stays gated by the raw event
+                                // condensed root, but `unreadRef` stays gated by the raw event
                                 // flag on purpose: the read is only acknowledged once the bubble
                                 // that actually carries the mention scrolls into view, not when
                                 // the root header alone is visible.
                                 hasUnreadMention={unreadMentionGroupMap.get(item.data.id) ?? false}
-                                mentionRef={eventData.has_unread_mention
-                                    ? (el: HTMLDivElement | null) => { mentionRefs.current[item.data.id] = el; }
+                                unreadRef={isUnreadEvent(eventData)
+                                    ? (el: HTMLDivElement | null) => { unreadEventRefs.current[item.data.id] = el; }
                                     : undefined
                                 }
                             />

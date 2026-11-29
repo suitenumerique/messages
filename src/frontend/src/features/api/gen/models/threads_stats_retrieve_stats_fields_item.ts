@@ -36,5 +36,6 @@ export const ThreadsStatsRetrieveStatsFieldsItem = {
   has_trashed: "has_trashed",
   has_trashed_unread: "has_trashed_unread",
   has_unassigned: "has_unassigned",
+  has_unread_im: "has_unread_im",
   has_unread_mention: "has_unread_mention",
 } as const;

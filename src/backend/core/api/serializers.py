@@ -1051,6 +1051,7 @@ class ThreadSerializer(serializers.ModelSerializer):
     user_role = serializers.SerializerMethodField(read_only=True)
     has_unread = serializers.SerializerMethodField(read_only=True)
     has_unread_mention = serializers.SerializerMethodField(read_only=True)
+    has_unread_im = serializers.SerializerMethodField(read_only=True)
     has_starred = serializers.SerializerMethodField(read_only=True)
     accesses = serializers.SerializerMethodField()
     labels = serializers.SerializerMethodField()
@@ -1099,6 +1100,15 @@ class ThreadSerializer(serializers.ModelSerializer):
         Returns False when the annotation is absent (no mailbox context).
         """
         return getattr(instance, "_has_unread_mention", False)
+
+    @extend_schema_field(serializers.BooleanField())
+    def get_has_unread_im(self, instance):
+        """Return whether the thread has internal comments the current user has not seen.
+
+        Requires the _has_unread_im annotation (set by ThreadViewSet).
+        Returns False when the annotation is absent.
+        """
+        return getattr(instance, "_has_unread_im", False)
 
     @extend_schema_field(serializers.BooleanField())
     def get_has_starred(self, instance):
@@ -1234,6 +1244,7 @@ class ThreadSerializer(serializers.ModelSerializer):
             "active_messages_count",
             "has_unread",
             "has_unread_mention",
+            "has_unread_im",
             "has_trashed",
             "is_trashed",
             "has_archived",
@@ -1562,6 +1573,7 @@ class ThreadEventSerializer(CreateOnlyFieldsMixin, serializers.ModelSerializer):
     author_display = serializers.SerializerMethodField()
     data = ThreadEventDataField()
     has_unread_mention = serializers.SerializerMethodField()
+    has_unread_im = serializers.SerializerMethodField()
     is_editable = serializers.SerializerMethodField()
 
     class Meta:
@@ -1576,6 +1588,7 @@ class ThreadEventSerializer(CreateOnlyFieldsMixin, serializers.ModelSerializer):
             "author_display",
             "data",
             "has_unread_mention",
+            "has_unread_im",
             "is_editable",
             "created_at",
             "updated_at",
@@ -1586,6 +1599,7 @@ class ThreadEventSerializer(CreateOnlyFieldsMixin, serializers.ModelSerializer):
             "channel",
             "author",
             "has_unread_mention",
+            "has_unread_im",
             "is_editable",
             "created_at",
             "updated_at",
@@ -1637,6 +1651,11 @@ class ThreadEventSerializer(CreateOnlyFieldsMixin, serializers.ModelSerializer):
     def get_has_unread_mention(self, obj):
         """Return whether the event has an unread mention for the current user."""
         return getattr(obj, "_has_unread_mention", False)
+
+    @extend_schema_field(serializers.BooleanField())
+    def get_has_unread_im(self, obj):
+        """Return whether the current user has not seen this internal comment yet."""
+        return getattr(obj, "_has_unread_im", False)
 
     @extend_schema_field(serializers.BooleanField())
     def get_is_editable(self, obj):

@@ -315,7 +315,18 @@ export const ThreadItem = ({ thread, isSelected, onToggle, onSelectRange, select
                 onTouchCancel={longPressHandlers.onTouchCancel}
             >
                 <div className="thread-item__aside">
-                    <div className="thread-item__read-indicator" />
+                    <div className="thread-item__indicators">
+                        <div className="thread-item__read-indicator" />
+                        {/* Decorative: the status is announced through the
+                            offscreen label of the status badges below. */}
+                        {thread.has_unread_im && (
+                            <div
+                                aria-hidden="true"
+                                className="thread-item__comment-indicator"
+                                title={t('Unread comments')}
+                            />
+                        )}
+                    </div>
                     {/* The checkbox takes over the avatar slot in selection
                         mode: both are the row's leading affordance, and
                         stacking them would shift the whole row sideways every
@@ -391,6 +402,9 @@ export const ThreadItem = ({ thread, isSelected, onToggle, onSelectRange, select
                         <div className="thread-item__column thread-item__column--badges">
                             {/* Only statuses describe the option; the star action has its own accessible name. */}
                             <div className="thread-item__status-badges" id={badgesId}>
+                                {thread.has_unread_im && (
+                                    <span className="c__offscreen">{t('Unread comments')}</span>
+                                )}
                                 {thread.has_draft && (
                                     <Badge aria-label={t('Draft')} title={t('Draft')} color="neutral" variant="tertiary" compact>
                                         <Icon
