@@ -1699,6 +1699,9 @@ class SiteConfigurationForm(forms.ModelForm):
         model = models.SiteConfiguration
         fields = (
             "service_message_enabled",
+            "service_message_starts_at",
+            "service_message_ends_at",
+            "service_message_dismissible",
             "service_message_variant",
             "service_message",
             "service_message_link_url",
@@ -1706,6 +1709,9 @@ class SiteConfigurationForm(forms.ModelForm):
         )
         labels = {
             "service_message_enabled": "Enabled",
+            "service_message_starts_at": "Starts at",
+            "service_message_ends_at": "Ends at",
+            "service_message_dismissible": "Dismissible",
             "service_message_variant": "Variant",
             "service_message": "Message",
             "service_message_link_url": "Link URL",
@@ -1720,20 +1726,7 @@ class SiteConfigurationInline(admin.StackedInline):
     form = SiteConfigurationForm
     can_delete = False
     formfield_overrides = {JSONField: {"widget": PrettyJSONWidget(attrs={"rows": 5})}}
-    fieldsets = (
-        (
-            "Service message",
-            {
-                "fields": (
-                    "service_message_enabled",
-                    "service_message_variant",
-                    "service_message",
-                    "service_message_link_url",
-                    "service_message_link_label",
-                )
-            },
-        ),
-    )
+    fieldsets = (("Service message", {"fields": SiteConfigurationForm.Meta.fields}),)
 
 
 admin.site.unregister(Site)

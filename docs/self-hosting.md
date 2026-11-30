@@ -199,11 +199,15 @@ Messages uses OpenID Connect (OIDC) for user authentication. This is the only au
 A service message (maintenance, incident…) can be displayed in a banner on top of every page, logged in or not. Configure it from the Django admin, in the "Service message" section of the site set by `SITE_ID` (`/admin/sites/site/`):
 
 - `Enabled`: displays the banner.
+- `Starts at` / `Ends at`: optional dates, in server time (UTC). The banner is displayed from the start until the end, both left open when empty.
+- `Dismissible`: users can close the banner. It then stays closed in their browser until the message changes.
 - `Message`: the text per language code, e.g. `{"en-us": "Maintenance tonight", "fr-fr": "Maintenance ce soir"}`. A user sees the text of their language, otherwise the one of `LANGUAGE_CODE`, otherwise any available one.
 - `Variant`: `brand` (information), `warning` or `error`.
 - `Link URL` / `Link label`: an optional call to action, opened in a new tab.
 
-Users can close the banner; it shows again on the next page load. A change is picked up by users on their next page load.
+Changing the message, its variant, its link or its start, or enabling it again, displays it again to the users who closed it. Moving its end or changing `Dismissible` does not.
+
+Changes made in the admin reach users on their next page load. The start and end, though, are checked in the browser, so that pages already open display and hide the banner on time. An upcoming message is therefore public as soon as it is enabled: `/api/v1.0/config/` returns it before its start.
 
 ### 8. Production Deployment
 

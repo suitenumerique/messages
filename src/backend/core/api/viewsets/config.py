@@ -299,11 +299,30 @@ CONFIG_ENTRIES = (
                 "configured from the site configuration in the Django admin"
             ),
             "properties": {
+                "id": {
+                    "type": "string",
+                    "format": "uuid",
+                    "description": (
+                        "Revision of the message, renewed when it changes: "
+                        "a closed banner is displayed again for a new revision"
+                    ),
+                },
                 "variant": {
                     "type": "string",
                     "enum": ServiceMessageVariantChoices.values,
                 },
                 "message": TRANSLATIONS_SCHEMA,
+                "is_dismissible": {"type": "boolean"},
+                "starts_at": {
+                    "type": "string",
+                    "format": "date-time",
+                    "description": "Display the message from this date only",
+                },
+                "ends_at": {
+                    "type": "string",
+                    "format": "date-time",
+                    "description": "Stop displaying the message at this date",
+                },
                 "link": {
                     "type": "object",
                     "properties": {
@@ -313,7 +332,7 @@ CONFIG_ENTRIES = (
                     "required": ["url", "label"],
                 },
             },
-            "required": ["variant", "message"],
+            "required": ["id", "variant", "message", "is_dismissible"],
         },
         getter=_get_service_message,
         required=False,

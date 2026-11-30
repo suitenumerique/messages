@@ -2,9 +2,12 @@
 Test config API endpoints in the messages core app.
 """
 
+from datetime import UTC, datetime
+
 from django.conf import settings
 from django.contrib.sites.models import Site
 from django.test import override_settings
+from django.utils import timezone
 
 import pytest
 from rest_framework.status import (
@@ -216,7 +219,7 @@ def test_api_config_service_message(is_authenticated):
     if is_authenticated:
         client.force_login(factories.UserFactory())
 
-    models.SiteConfiguration.objects.create(
+    configuration = models.SiteConfiguration.objects.create(
         site=Site.objects.get(pk=settings.SITE_ID),
         service_message_enabled=True,
         service_message_variant="error",
@@ -228,10 +231,50 @@ def test_api_config_service_message(is_authenticated):
     response = client.get("/api/v1.0/config/")
     assert response.status_code == HTTP_200_OK
     assert response.json()["SERVICE_MESSAGE"] == {
+        "id": str(configuration.service_message_revision),
         "variant": "error",
         "message": {"en-us": "Incoming emails are delayed"},
+        "is_dismissible": True,
         "link": {
             "url": "https://status.example.com",
             "label": {"en-us": "Status page"},
         },
     }
+
+
+def test_api_config_service_message_scheduled():
+    """An upcoming service message should be exposed with its dates, for the
+    frontend to display it within them."""
+    configuration = models.SiteConfiguration.objects.create(
+        site=Site.objects.get(pk=settings.SITE_ID),
+        service_message_enabled=True,
+        service_message={"en-us": "Maintenance tonight"},
+        service_message_dismissible=False,
+        service_message_starts_at=datetime(2100, 1, 1, 20, 0, tzinfo=UTC),
+        service_message_ends_at=datetime(2100, 1, 1, 22, 0, tzinfo=UTC),
+    )
+
+    response = APIClient().get("/api/v1.0/config/")
+    assert response.status_code == HTTP_200_OK
+    assert response.json()["SERVICE_MESSAGE"] == {
+        "id": str(configuration.service_message_revision),
+        "variant": "brand",
+        "message": {"en-us": "Maintenance tonight"},
+        "is_dismissible": False,
+        "starts_at": "2100-01-01T20:00:00Z",
+        "ends_at": "2100-01-01T22:00:00Z",
+    }
+
+
+def test_api_config_service_message_ended():
+    """A service message whose end has passed should be omitted."""
+    models.SiteConfiguration.objects.create(
+        site=Site.objects.get(pk=settings.SITE_ID),
+        service_message_enabled=True,
+        service_message={"en-us": "Maintenance tonight"},
+        service_message_ends_at=timezone.now(),
+    )
+
+    response = APIClient().get("/api/v1.0/config/")
+    assert response.status_code == HTTP_200_OK
+    assert "SERVICE_MESSAGE" not in response.json()

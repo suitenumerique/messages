@@ -13,8 +13,15 @@ import type { ConfigRetrieve200SERVICEMESSAGELink } from "./config_retrieve200_s
  * Service message displayed in a banner on top of the app, configured from the site configuration in the Django admin
  */
 export type ConfigRetrieve200SERVICEMESSAGE = {
+  /** Revision of the message, renewed when it changes: a closed banner is displayed again for a new revision */
+  readonly id: string;
   readonly variant: ConfigRetrieve200SERVICEMESSAGEVariant;
   /** Text per language code (e.g. en-us, fr-fr) */
   readonly message: ConfigRetrieve200SERVICEMESSAGEMessage;
+  readonly is_dismissible: boolean;
+  /** Display the message from this date only */
+  readonly starts_at?: string;
+  /** Stop displaying the message at this date */
+  readonly ends_at?: string;
   readonly link?: ConfigRetrieve200SERVICEMESSAGELink;
 };

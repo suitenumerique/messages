@@ -28,6 +28,7 @@ import {
   markSessionExpired,
 } from "./login-state";
 import { useConfig } from "../providers/config";
+import { BannerHelper } from "@/features/utils/banner-helper";
 import {
   listenForPushSubscriptionChange,
   refreshWebPushSubscription,
@@ -55,14 +56,22 @@ import MailboxHelper from "@/features/utils/mailbox-helper";
  * a voluntary logout forgets it, an expired session keeps it so the user
  * lands back on the mailbox they were working in once signed in again.
  *
+ * So does the closed service message: a voluntary logout displays it again,
+ * as the next one to sign in on a shared device has not read it, while an
+ * expired session keeps it closed for the user signing back in.
+ *
  * So do a native device's notification preview keys: a voluntary logout
  * wipes them, while an expired session keeps them, so previews outlive the
  * session like notifications do (docs/push-notifications.md §5.1) — until
  * another account signs in on the device (`refreshNativePushRegistration`).
  */
 export const logout = ({ sessionExpired = false }: { sessionExpired?: boolean } = {}) => {
-  if (sessionExpired) markSessionExpired();
-  else MailboxHelper.clearLastActiveMailbox();
+  if (sessionExpired) {
+    markSessionExpired();
+  } else {
+    MailboxHelper.clearLastActiveMailbox();
+    BannerHelper.clearServiceMessageDismissal();
+  }
 
   clearPersistedWindows();
 

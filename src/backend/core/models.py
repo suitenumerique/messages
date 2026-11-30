@@ -3981,6 +3981,44 @@ class SiteConfiguration(BaseModel):
         blank=True,
         help_text='Link label per language code, e.g. {"en-us": "Learn more"}.',
     )
+    service_message_starts_at = models.DateTimeField(
+        "service message start",
+        null=True,
+        blank=True,
+        help_text="In server time. Leave empty to display it as soon as it is enabled.",
+    )
+    service_message_ends_at = models.DateTimeField(
+        "service message end",
+        null=True,
+        blank=True,
+        help_text="In server time. Leave empty to display it until it is disabled.",
+    )
+    service_message_dismissible = models.BooleanField(
+        "service message dismissible",
+        default=True,
+        help_text=(
+            "Users can close the banner, it then stays closed in their browser "
+            "until the message changes."
+        ),
+    )
+    service_message_revision = models.UUIDField(
+        "service message revision",
+        default=uuid.uuid4,
+        editable=False,
+        help_text="Renewed when the service message changes.",
+    )
+
+    # Changing one of these publishes a new revision, displayed again to the
+    # users who closed the previous one. The end date is left out so that
+    # extending a message does not bring it back.
+    SERVICE_MESSAGE_REVISION_FIELDS = (
+        "service_message_enabled",
+        "service_message_variant",
+        "service_message",
+        "service_message_link_url",
+        "service_message_link_label",
+        "service_message_starts_at",
+    )
 
     class Meta:
         db_table = "messages_site_configuration"
@@ -3989,6 +4027,21 @@ class SiteConfiguration(BaseModel):
 
     def __str__(self):
         return f"Configuration of {self.site}"
+
+    def save(self, *args, **kwargs):
+        """Renew the service message revision when the message changes."""
+        if not self._state.adding:
+            previous = (
+                SiteConfiguration.objects.filter(pk=self.pk)
+                .values(*self.SERVICE_MESSAGE_REVISION_FIELDS)
+                .first()
+            )
+            if previous and any(
+                previous[name] != getattr(self, name)
+                for name in self.SERVICE_MESSAGE_REVISION_FIELDS
+            ):
+                self.service_message_revision = uuid.uuid4()
+        super().save(*args, **kwargs)
 
     def clean(self):
         """Validate translations and the consistency of the service message."""
@@ -4007,6 +4060,14 @@ class SiteConfiguration(BaseModel):
         ):
             raise ValidationError(
                 {"service_message_link_label": "A label is required for the link."}
+            )
+        if (
+            self.service_message_starts_at
+            and self.service_message_ends_at
+            and self.service_message_ends_at <= self.service_message_starts_at
+        ):
+            raise ValidationError(
+                {"service_message_ends_at": "The end must be after the start."}
             )
 
     def _validate_translations(self, field):
@@ -4029,16 +4090,30 @@ class SiteConfiguration(BaseModel):
             language: text.strip() for language, text in value.items() if text.strip()
         }
 
-    def get_service_message(self):
+    def get_service_message(self, now=None):
         """Return the service message exposed to the frontend, or None when it
-        is disabled."""
-        if not self.service_message_enabled:
+        is disabled or over.
+
+        An upcoming message is returned with its dates: the frontend fetches
+        the configuration once per page load, so it displays the message
+        within its dates itself, including in pages opened before the start.
+        """
+        now = now or timezone.now()
+        if not self.service_message_enabled or (
+            self.service_message_ends_at and self.service_message_ends_at <= now
+        ):
             return None
 
         service_message = {
+            "id": str(self.service_message_revision),
             "variant": self.service_message_variant,
             "message": self._translations(self.service_message),
+            "is_dismissible": self.service_message_dismissible,
         }
+        if self.service_message_starts_at:
+            service_message["starts_at"] = self.service_message_starts_at
+        if self.service_message_ends_at:
+            service_message["ends_at"] = self.service_message_ends_at
         if self.service_message_link_url:
             service_message["link"] = {
                 "url": self.service_message_link_url,

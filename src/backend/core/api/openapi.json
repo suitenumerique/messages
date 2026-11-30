@@ -418,6 +418,11 @@
                                             "type": "object",
                                             "description": "Service message displayed in a banner on top of the app, configured from the site configuration in the Django admin",
                                             "properties": {
+                                                "id": {
+                                                    "type": "string",
+                                                    "format": "uuid",
+                                                    "description": "Revision of the message, renewed when it changes: a closed banner is displayed again for a new revision"
+                                                },
                                                 "variant": {
                                                     "type": "string",
                                                     "enum": [
@@ -432,6 +437,19 @@
                                                     "additionalProperties": {
                                                         "type": "string"
                                                     }
+                                                },
+                                                "is_dismissible": {
+                                                    "type": "boolean"
+                                                },
+                                                "starts_at": {
+                                                    "type": "string",
+                                                    "format": "date-time",
+                                                    "description": "Display the message from this date only"
+                                                },
+                                                "ends_at": {
+                                                    "type": "string",
+                                                    "format": "date-time",
+                                                    "description": "Stop displaying the message at this date"
                                                 },
                                                 "link": {
                                                     "type": "object",
@@ -455,8 +473,10 @@
                                                 }
                                             },
                                             "required": [
+                                                "id",
                                                 "variant",
-                                                "message"
+                                                "message",
+                                                "is_dismissible"
                                             ],
                                             "readOnly": true
                                         }

@@ -1,6 +1,7 @@
 """Tests for the site configuration inline of the Site admin."""
 
 import json
+from datetime import UTC, datetime
 
 from django.conf import settings
 from django.contrib.sites.models import Site
@@ -25,6 +26,11 @@ def _change_form_data(site, **configuration):
         f"{PREFIX}-MIN_NUM_FORMS": "0",
         f"{PREFIX}-MAX_NUM_FORMS": "1",
         f"{PREFIX}-0-site": str(site.pk),
+        f"{PREFIX}-0-service_message_starts_at_0": "",
+        f"{PREFIX}-0-service_message_starts_at_1": "",
+        f"{PREFIX}-0-service_message_ends_at_0": "",
+        f"{PREFIX}-0-service_message_ends_at_1": "",
+        f"{PREFIX}-0-service_message_dismissible": "on",
         f"{PREFIX}-0-service_message_variant": "brand",
         f"{PREFIX}-0-service_message": "{}",
         f"{PREFIX}-0-service_message_link_url": "",
@@ -72,10 +78,40 @@ def test_admin_site_change_saves_service_message(admin_client):
     )
 
     assert response.status_code == 302
-    assert site.configuration.get_service_message() == {
+    configuration = site.configuration
+    assert configuration.get_service_message() == {
+        "id": str(configuration.service_message_revision),
         "variant": "warning",
         "message": {"fr-fr": "Maintenance ce soir"},
+        "is_dismissible": True,
     }
+
+
+def test_admin_site_change_saves_service_message_schedule(admin_client):
+    """Saving the Site change form saves the dates of the service message."""
+    site = Site.objects.get(pk=settings.SITE_ID)
+
+    response = admin_client.post(
+        reverse("admin:sites_site_change", args=[site.pk]),
+        _change_form_data(
+            site,
+            service_message_enabled="on",
+            service_message=json.dumps({"fr-fr": "Maintenance ce soir"}),
+            service_message_starts_at_0="2026-12-01",
+            service_message_starts_at_1="20:00:00",
+            service_message_ends_at_0="2026-12-01",
+            service_message_ends_at_1="22:00:00",
+        ),
+    )
+
+    assert response.status_code == 302
+    configuration = site.configuration
+    assert configuration.service_message_starts_at == datetime(
+        2026, 12, 1, 20, 0, tzinfo=UTC
+    )
+    assert configuration.service_message_ends_at == datetime(
+        2026, 12, 1, 22, 0, tzinfo=UTC
+    )
 
 
 def test_admin_site_change_rejects_enabled_message_without_text(admin_client):
