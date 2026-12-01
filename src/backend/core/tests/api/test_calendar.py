@@ -858,6 +858,58 @@ def test_stored_times_keep_the_exact_duration_of_a_changed_occurrence():
     )
 
 
+def test_stored_times_read_the_duration_of_an_escaped_uid():
+    """An escaped comma in the UID does not lose the DURATION units."""
+    stored = _series(
+        "DTSTART;TZID=Europe/Paris:20270327T120000", "DURATION:PT24H"
+    ).replace("UID:dst@example.com", "UID:test\\,one")
+
+    result = stored_times(stored, "test,one", None)
+
+    assert result is not None
+    assert datetime.fromisoformat(str(result["end"])) == datetime(
+        2027, 3, 28, 11, 0, tzinfo=timezone.utc
+    )
+
+
+@pytest.mark.parametrize(
+    "rule",
+    [
+        "FREQ=SECONDLY;BYMINUTE=0;BYSETPOS=2;COUNT=3",
+        "FREQ=MINUTELY;BYHOUR=3;BYSETPOS=2;COUNT=3",
+        "FREQ=HOURLY;BYMONTH=2;BYMONTHDAY=30",
+        "FREQ=DAILY;BYHOUR=1,2;BYSETPOS=3",
+    ],
+)
+def test_stored_times_skip_a_rule_without_a_short_expansion(rule):
+    """dateutil can search these rules for a very long time."""
+    stored = _series(
+        "DTSTART;TZID=Europe/Paris:20270320T120000", "DURATION:PT1H"
+    ).replace("FREQ=WEEKLY;COUNT=3", rule)
+
+    result = stored_times(
+        stored, "dst@example.com", _recurrence_id("RECURRENCE-ID:20270327T110000Z")
+    )
+
+    assert result is None
+
+
+def test_stored_times_expand_a_monthly_bysetpos_rule():
+    """BYSETPOS on days, as calendar apps write it, still works."""
+    stored = _series(
+        "DTSTART;TZID=Europe/Paris:20270326T120000", "DURATION:PT1H"
+    ).replace("FREQ=WEEKLY;COUNT=3", "FREQ=MONTHLY;BYDAY=FR;BYSETPOS=-1;COUNT=3")
+
+    result = stored_times(
+        stored, "dst@example.com", _recurrence_id("RECURRENCE-ID:20270430T100000Z")
+    )
+
+    assert result is not None
+    assert datetime.fromisoformat(str(result["end"])) == datetime(
+        2027, 4, 30, 11, 0, tzinfo=timezone.utc
+    )
+
+
 @pytest.mark.django_db()
 class TestCalendarStoredEventView:
     """Tests for the stored event endpoint."""

@@ -6,11 +6,13 @@ from datetime import date, datetime, time, timedelta, timezone
 
 from dateutil.rrule import rruleset, rrulestr
 from icalendar import Calendar as ICalendar
-from icalendar import Event, IncompleteComponent, vDDDTypes
+from icalendar import Event, IncompleteComponent, vDDDTypes, vRecur
 
 # Number of occurrences examined from the start of a series. The searched date
 # comes from an email, so the search must have a limit.
 _MAX_OCCURRENCES = 20_000
+
+_SUB_DAILY = frozenset({"SECONDLY", "MINUTELY", "HOURLY"})
 
 
 def _instant_key(value: date | datetime) -> date | datetime:
@@ -32,8 +34,8 @@ def _add_exact(value: date | datetime, delta: timedelta) -> date | datetime:
     return value + delta
 
 
-def _raw_durations(ics_text: str, uid: str) -> list[str | None]:
-    """Return the DURATION of each VEVENT ``uid`` as written in the ICS.
+def _raw_durations(ics_text: str) -> list[str | None]:
+    """Return the DURATION of each VEVENT as written in the ICS.
 
     The list follows the order of the VEVENTs in the ICS. icalendar writes
     PT24H back as P1D. The units decide which part of the duration is
@@ -52,7 +54,7 @@ def _raw_durations(ics_text: str, uid: str) -> list[str | None]:
             if components[-1] == "VEVENT":
                 fields = {}
         elif name == "END":
-            if components and components.pop() == "VEVENT" and fields.get("UID") == uid:
+            if components and components.pop() == "VEVENT":
                 durations.append(fields.get("DURATION"))
         elif components and components[-1] == "VEVENT":
             fields[name] = value
@@ -91,6 +93,22 @@ def _end_from_start(
     return _add_exact(start + nominal, duration - nominal)
 
 
+def _is_bounded(rrule: vRecur) -> bool:
+    """Tell if dateutil can expand the rule in a short time.
+
+    The occurrence limit counts the found occurrences only. Between two of
+    them, dateutil can examine candidates for a very long time. A sub-daily
+    rule, or a BYSETPOS on times of the day, can do this without end.
+    Calendar apps do not write these rules for events.
+    """
+    if str(rrule.get("FREQ", [""])[0]).upper() in _SUB_DAILY:
+        return False
+    return not (
+        rrule.get("BYSETPOS")
+        and any(rrule.get(part) for part in ("BYHOUR", "BYMINUTE", "BYSECOND"))
+    )
+
+
 def _as_list(value: object) -> list:
     if value is None:
         return []
@@ -104,13 +122,16 @@ def _occurrence_end(
 
     RRULE, RDATE and EXDATE decide. An RDATE period gives its own end. Any
     other occurrence lasts as long as the series event. The result is None
-    when the series has no occurrence at ``start``. A value of another kind
-    than DTSTART matches no occurrence.
+    when the series has no occurrence at ``start``, or when its rule has no
+    short expansion. A value of another kind than DTSTART matches no
+    occurrence.
     """
     dtstart = _widen(series.start)
     rules = rruleset()
     rules.rdate(dtstart)
     for rrule in _as_list(series.get("RRULE")):
+        if not _is_bounded(rrule):
+            return None
         rules.rrule(rrulestr(rrule.to_ical().decode(), dtstart=dtstart))
     period_ends: dict[datetime, date | datetime] = {}
     for prop in _as_list(series.get("RDATE")):
@@ -161,17 +182,14 @@ def stored_times(
     the RECURRENCE-ID, or when a RANGE=THISANDFUTURE override applies.
     """
     try:
-        events = [
-            event
-            for event in ICalendar.from_ical(ics_text).walk("VEVENT")
-            if str(event.get("UID")) == uid
-        ]
-        raw_durations = _raw_durations(ics_text, uid)
-        if len(raw_durations) != len(events):
-            raw_durations = [None] * len(events)
+        all_events = ICalendar.from_ical(ics_text).walk("VEVENT")
+        raw_durations = _raw_durations(ics_text)
+        if len(raw_durations) != len(all_events):
+            raw_durations = [None] * len(all_events)
         raw_by_event = {
-            id(e): raw for e, raw in zip(events, raw_durations, strict=True)
+            id(e): raw for e, raw in zip(all_events, raw_durations, strict=True)
         }
+        events = [e for e in all_events if str(e.get("UID")) == uid]
 
         def own_times(event: Event) -> dict[str, str | bool]:
             end = _end_from_start(event, event.start, raw_by_event[id(event)])
