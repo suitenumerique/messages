@@ -20,17 +20,6 @@ type StoredEventApiResponse = {
     status: number;
 };
 
-/**
- * Return a date-only ISO value ("2026-12-01") as local midnight.
- *
- * ``new Date("2026-12-01")`` gives UTC midnight. West of UTC, that is the
- * day before in local time.
- */
-const parseLocalDate = (iso: string): Date => {
-    const [year, month, day] = iso.split("-").map(Number);
-    return new Date(year, month - 1, day);
-};
-
 const ScheduleRow = ({
     icon,
     label,
@@ -54,10 +43,9 @@ const ScheduleRow = ({
 /**
  * Times of a proposal for a new time (iTIP COUNTER).
  *
- * Shows the proposer, the date of the series that the proposal is for, the
- * current time of the event in the user's calendars and the proposed time.
- * The current time is not in the message. The component reads it from the
- * calendars when it gets ``icsContent``.
+ * Shows the proposer, the occurrence (if any), the current time and the
+ * proposed time. The message does not hold the current time. The component
+ * reads it from the user's calendars when it gets `icsContent`.
  */
 export const CounterSchedule = ({
     event,
@@ -96,7 +84,9 @@ export const CounterSchedule = ({
     if (isWaiting || isLoading) {
         currentTime = <Spinner size="sm" />;
     } else if (stored) {
-        const toDate = stored.all_day ? parseLocalDate : (iso: string) => new Date(iso);
+        // A date-only ISO value parses as UTC midnight.
+        const toDate = (iso: string) =>
+            stored.all_day ? dateValueToLocal(new Date(iso)) : new Date(iso);
         currentTime = formatEventDateRange(
             toDate(stored.start),
             toDate(stored.end),

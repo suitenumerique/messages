@@ -113,7 +113,7 @@ export function dateValueToLocal(value: Date): Date {
 /**
  * Format a date range for display, handling all-day events and same-day events.
  *
- * Without ``allDay``, the range is all-day when it starts and ends at midnight.
+ * Without `allDay`, the range is all-day when it starts and ends at midnight.
  * A timed event from midnight to midnight then shows as all-day, so give the
  * flag when the source knows it.
  */
@@ -134,7 +134,8 @@ export function formatEventDateRange(
         const startDate = dateFormatter.format(start);
         if (!end) return startDate;
         // The ICS end date is exclusive. Subtract one calendar day, not 24 hours,
-        // because a day is 23 hours long across a DST change.
+        // because a day is 23 hours long across a DST change. The end is at
+        // local midnight or at UTC midnight: subtract the day in that time.
         const adjustedEnd = new Date(end);
         if (end.getHours() === 0) {
             adjustedEnd.setDate(adjustedEnd.getDate() - 1);
