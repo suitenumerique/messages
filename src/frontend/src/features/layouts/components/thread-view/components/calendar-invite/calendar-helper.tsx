@@ -148,13 +148,34 @@ export function isAllDayEvent(start: Date, end?: Date): boolean {
 }
 
 /**
- * Return the day of a DATE value at local midnight.
+ * Return a DATE value or a floating DATE-TIME as the same wall-clock time in
+ * local time.
  *
- * ts-ics gives a DATE value as UTC midnight. West of UTC, a local format of
- * that instant shows the day before.
+ * ts-ics gives these values as if they were UTC. A local format of that
+ * instant shows another time, and west of UTC another day.
  */
-export function dateValueToLocal(value: Date): Date {
-    return new Date(value.getUTCFullYear(), value.getUTCMonth(), value.getUTCDate());
+export function floatingToLocal(value: Date): Date {
+    return new Date(
+        value.getUTCFullYear(),
+        value.getUTCMonth(),
+        value.getUTCDate(),
+        value.getUTCHours(),
+        value.getUTCMinutes(),
+        value.getUTCSeconds(),
+    );
+}
+
+/**
+ * Tell if the property `name` of the first VEVENT is a floating DATE-TIME:
+ * no TZID and no "Z". After parsing, ts-ics does not keep this.
+ */
+export function isFloatingDateTime(icsContent: string, name: string): boolean {
+    const unfolded = icsContent.replace(/\r?\n[ \t]/g, "");
+    // A VTIMEZONE also has DTSTART lines, so start at the VEVENT.
+    const vevent = unfolded.slice(Math.max(unfolded.search(/^BEGIN:VEVENT/im), 0));
+    const line = new RegExp(`^${name}((?:;[^:\\r\\n]*)?):([^\\r\\n]*)$`, "im").exec(vevent);
+    if (!line) return false;
+    return !/;TZID=/i.test(line[1]) && /T\d{6}$/i.test(line[2].trim());
 }
 
 /**

@@ -17,7 +17,8 @@ import {
     createContactFromAttendee,
     collapseRecurringEvents,
     findCounterProposer,
-    dateValueToLocal,
+    floatingToLocal,
+    isFloatingDateTime,
 } from "./calendar-helper";
 import { buildAttendeeList } from "./index";
 
@@ -226,8 +227,8 @@ describe("formatEventDateRange", () => {
         const previousTz = process.env.TZ;
         process.env.TZ = "America/Los_Angeles";
         try {
-            const start = dateValueToLocal(new Date("2026-12-02T00:00:00Z"));
-            const end = dateValueToLocal(new Date("2026-12-03T00:00:00Z"));
+            const start = floatingToLocal(new Date("2026-12-02T00:00:00Z"));
+            const end = floatingToLocal(new Date("2026-12-03T00:00:00Z"));
             const result = formatEventDateRange(start, end, "en-US");
             expect(result).toContain("December 2");
             expect(result).not.toContain("–");
@@ -999,5 +1000,71 @@ describe("findCounterProposer", () => {
             ]),
         );
         expect(proposer).toBeUndefined();
+    });
+});
+
+// ─── Floating times ──────────────────────────────────────────────────────────
+
+describe("floating times", () => {
+    const counter = (...lines: string[]) =>
+        [
+            "BEGIN:VCALENDAR",
+            "VERSION:2.0",
+            "PRODID:-//test//EN",
+            "METHOD:COUNTER",
+            ...lines,
+            "END:VCALENDAR",
+        ].join("\r\n");
+    const event = (...lines: string[]) => [
+        "BEGIN:VEVENT",
+        "UID:floating",
+        "DTSTAMP:20260101T000000Z",
+        ...lines,
+        "END:VEVENT",
+    ];
+
+    it("detects a floating DTSTART", () => {
+        const ics = counter(...event("DTSTART:20261201T120000"));
+        expect(isFloatingDateTime(ics, "DTSTART")).toBe(true);
+    });
+
+    it.each([
+        ["a UTC value", "DTSTART:20261201T120000Z"],
+        ["a TZID value", "DTSTART;TZID=Europe/Paris:20261201T120000"],
+        ["a DATE value", "DTSTART;VALUE=DATE:20261201"],
+    ])("does not take %s as floating", (_name, line) => {
+        expect(isFloatingDateTime(counter(...event(line)), "DTSTART")).toBe(false);
+    });
+
+    it("skips the DTSTART lines of a VTIMEZONE", () => {
+        const ics = counter(
+            "BEGIN:VTIMEZONE",
+            "TZID:Europe/Paris",
+            "BEGIN:STANDARD",
+            "DTSTART:19701025T030000",
+            "TZOFFSETFROM:+0200",
+            "TZOFFSETTO:+0100",
+            "END:STANDARD",
+            "END:VTIMEZONE",
+            ...event("DTSTART;TZID=Europe/Paris:20261201T120000"),
+        );
+        expect(isFloatingDateTime(ics, "DTSTART")).toBe(false);
+    });
+
+    it("shows a floating time at the same wall-clock time in any zone", () => {
+        const previousTz = process.env.TZ;
+        process.env.TZ = "America/Los_Angeles";
+        try {
+            const ics = counter(
+                ...event("DTSTART:20261201T120000", "DTEND:20261201T130000"),
+            );
+            const parsed = convertIcsCalendar(undefined, ics).events![0];
+            const start = floatingToLocal(parsed.start.date);
+            const end = floatingToLocal(getEventEnd(parsed)!);
+            expect([start.getHours(), end.getHours()]).toEqual([12, 13]);
+            expect(start.getDate()).toBe(1);
+        } finally {
+            process.env.TZ = previousTz;
+        }
     });
 });

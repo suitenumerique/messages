@@ -9,10 +9,11 @@ import { fetchAPI } from "@/features/api/fetch-api";
 import { CalendarStoredEventResponse } from "@/features/api/gen/models";
 import {
     createContactFromAttendee,
-    dateValueToLocal,
     findCounterProposer,
+    floatingToLocal,
     formatEventDateRange,
     getEventEnd,
+    isFloatingDateTime,
 } from "./calendar-helper";
 
 type StoredEventApiResponse = {
@@ -45,19 +46,22 @@ const ScheduleRow = ({
  *
  * Shows the proposer, the occurrence (if any), the current time and the
  * proposed time. The message does not hold the current time. The component
- * reads it from the user's calendars when it gets `icsContent`.
+ * reads it from the user's calendars when `canSearch` is true.
  */
 export const CounterSchedule = ({
     event,
     language,
     mailboxId,
     icsContent,
+    canSearch,
     isWaiting,
 }: {
     event: IcsEvent;
     language: string;
     mailboxId?: string;
+    // The raw ICS of the message.
     icsContent?: string;
+    canSearch: boolean;
     // True while the card does not yet know if it can read the calendars.
     isWaiting: boolean;
 }) => {
@@ -75,7 +79,7 @@ export const CounterSchedule = ({
                     body: JSON.stringify({ ics_data: icsContent }),
                 },
             ),
-        enabled: !!mailboxId && !!icsContent,
+        enabled: !!mailboxId && !!icsContent && canSearch,
         meta: { noGlobalError: true },
     });
 
@@ -84,9 +88,10 @@ export const CounterSchedule = ({
     if (isWaiting || isLoading) {
         currentTime = <Spinner size="sm" />;
     } else if (stored) {
-        // A date-only ISO value parses as UTC midnight.
+        // A date-only ISO value parses as UTC midnight. A date-time without
+        // an offset (floating) parses as local time.
         const toDate = (iso: string) =>
-            stored.all_day ? dateValueToLocal(new Date(iso)) : new Date(iso);
+            stored.all_day ? floatingToLocal(new Date(iso)) : new Date(iso);
         currentTime = formatEventDateRange(
             toDate(stored.start),
             toDate(stored.end),
@@ -99,6 +104,11 @@ export const CounterSchedule = ({
     const proposedStart = event.start?.date;
     const proposedEnd = getEventEnd(event);
     const isAllDay = event.start?.type === "DATE";
+    const isFloating =
+        isAllDay || (!!icsContent && isFloatingDateTime(icsContent, "DTSTART"));
+    const isFloatingOccurrence =
+        occurrence?.type === "DATE" ||
+        (!!icsContent && isFloatingDateTime(icsContent, "RECURRENCE-ID"));
 
     return (
         <>
@@ -126,9 +136,9 @@ export const CounterSchedule = ({
                         year: "numeric",
                         month: "long",
                         day: "numeric",
-                        // A DATE value is a UTC midnight. A local format can
-                        // show the day before.
-                        timeZone: occurrence.type === "DATE" ? "UTC" : undefined,
+                        // ts-ics gives a DATE or a floating value as if it
+                        // were UTC. A local format can show another day.
+                        timeZone: isFloatingOccurrence ? "UTC" : undefined,
                     }).format(occurrence.date)}
                 </ScheduleRow>
             )}
@@ -138,8 +148,8 @@ export const CounterSchedule = ({
             {proposedStart && (
                 <ScheduleRow icon="update" label={t("Proposed time")}>
                     {formatEventDateRange(
-                        isAllDay ? dateValueToLocal(proposedStart) : proposedStart,
-                        isAllDay && proposedEnd ? dateValueToLocal(proposedEnd) : proposedEnd,
+                        isFloating ? floatingToLocal(proposedStart) : proposedStart,
+                        isFloating && proposedEnd ? floatingToLocal(proposedEnd) : proposedEnd,
                         language,
                         isAllDay,
                     )}
