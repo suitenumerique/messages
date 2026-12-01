@@ -227,7 +227,11 @@ def handle_duplicate_message(
     # Extract flags handled via ThreadAccess (not Message fields)
     import_is_unread = message_flags.pop("is_unread", True)
     import_is_starred = message_flags.pop("_starred", False)
+    # A copy from a folder other than INBOX, Archived included, never moves a
+    # message already in the mailbox out of the inbox.
     message_flags.pop("_filed", None)
+    if message_flags.get("is_archived"):
+        del message_flags["is_archived"]
 
     # Overlapping archives mostly bring back flags the message already has:
     # only a real change is worth a write and a thread stats update.

@@ -358,14 +358,26 @@ class TestLabelsAndDuplicateMerge:
         assert message.thread.has_active is False
         assert message.thread.labels.filter(name="Archives/2019").exists()
 
-    @pytest.mark.parametrize("folders", [["INBOX", "Clients"], ["Clients", "INBOX"]])
-    def test_inbox_copy_keeps_the_message_in_the_inbox(self, mailbox, user, folders):
-        """A message both in INBOX and in a folder (a Gmail label) stays in the
-        inbox, whichever copy is imported first."""
+    @pytest.mark.parametrize("message_id", ["<both@example.com>", None])
+    @pytest.mark.parametrize(
+        "folders",
+        [
+            ["INBOX", "Clients"],
+            ["Clients", "INBOX"],
+            ["INBOX", "Archived"],
+            ["Archived", "INBOX"],
+        ],
+    )
+    def test_inbox_copy_keeps_the_message_in_the_inbox(
+        self, mailbox, user, folders, message_id
+    ):
+        """A message both in INBOX and in another folder (a Gmail label, or
+        Archived) stays in the inbox, whichever copy is imported first. Without
+        a Message-ID the copies match on their bytes."""
         channel = create_import_channel(
             recipient=mailbox, user=user, source_type=enums.ImportSource.IMAP.value
         )
-        raw = _raw(mailbox, message_id="<both@example.com>")
+        raw = _raw(mailbox, message_id=message_id)
         for folder in folders:
             self._import_from(mailbox, channel, raw, folder)
 
@@ -373,7 +385,9 @@ class TestLabelsAndDuplicateMerge:
         message.thread.refresh_from_db()
         assert message.is_archived is False
         assert message.thread.has_active is True
-        assert message.thread.labels.filter(name="Clients").exists()
+        assert message.thread.labels.filter(name="Clients").exists() == (
+            "Clients" in folders
+        )
 
     def test_folder_copy_leaves_a_received_message_in_the_inbox(self, mailbox, user):
         """A message already received in the mailbox is not moved out of the

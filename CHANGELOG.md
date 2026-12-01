@@ -94,6 +94,10 @@ and this project adheres to
   overrides, zero-width space, BOM, soft hyphen), which only change how an
   address is displayed. The zero-width joiner and non-joiner stay accepted
 
+### Fixed
+
+- Merge labels and flags of an imported copy without a Message-ID from a
+  second folder
 
 ## [0.10.0] - 2026-09-29
 
