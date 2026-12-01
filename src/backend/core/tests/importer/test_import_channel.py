@@ -303,6 +303,97 @@ class TestLabelsAndDuplicateMerge:
         access = models.ThreadAccess.objects.get(thread=message.thread, mailbox=mailbox)
         assert access.read_at is not None
 
+    def test_folder_outside_inbox_is_filed(self):
+        """A message kept in a folder other than INBOX was moved out of the
+        inbox there. State folders keep their own state, and labels from
+        headers are labels, not folders."""
+        # pylint: disable-next=import-outside-toplevel
+        from core.services.importer.labels import compute_labels_and_flags
+
+        labels, flags = compute_labels_and_flags({}, ["Archives/2019"], [])
+        assert labels == {"Archives/2019"}
+        assert flags["_filed"] is True
+
+        labels, flags = compute_labels_and_flags({}, ["INBOX/Clients"], [])
+        assert labels == {"Clients"}
+        assert flags["_filed"] is True
+
+        _, flags = compute_labels_and_flags({}, ["INBOX"], [])
+        assert flags["is_archived"] is False
+        assert "_filed" not in flags
+
+        for folder in ("Sent", "Drafts", "Trash", "Spam", "Unread"):
+            _, flags = compute_labels_and_flags({}, [folder], [])
+            assert "_filed" not in flags
+
+        _, flags = compute_labels_and_flags({}, ["Clients"], [], is_sender=True)
+        assert "_filed" not in flags
+
+        raw = b"X-Gmail-Labels: Clients\r\nSubject: Hello\r\n\r\nbody"
+        labels, flags = compute_labels_and_flags(parse_email(raw), None, None)
+        assert labels == {"Clients"}
+        assert "_filed" not in flags
+
+    @staticmethod
+    def _import_from(mailbox, channel, raw, folder):
+        assert deliver_inbound_message(
+            str(mailbox),
+            parse_email(raw),
+            raw,
+            is_import=True,
+            channel=channel,
+            imap_labels=[folder],
+        )
+
+    def test_import_from_folder_archives_the_thread(self, mailbox, user):
+        """Imported from a folder, the conversation leaves the inbox and keeps
+        the folder as its label."""
+        channel = create_import_channel(
+            recipient=mailbox, user=user, source_type=enums.ImportSource.IMAP.value
+        )
+        self._import_from(mailbox, channel, _raw(mailbox), "Archives/2019")
+
+        message = models.Message.objects.get(channel=channel)
+        assert message.is_archived is True
+        assert message.thread.has_active is False
+        assert message.thread.labels.filter(name="Archives/2019").exists()
+
+    @pytest.mark.parametrize("folders", [["INBOX", "Clients"], ["Clients", "INBOX"]])
+    def test_inbox_copy_keeps_the_message_in_the_inbox(self, mailbox, user, folders):
+        """A message both in INBOX and in a folder (a Gmail label) stays in the
+        inbox, whichever copy is imported first."""
+        channel = create_import_channel(
+            recipient=mailbox, user=user, source_type=enums.ImportSource.IMAP.value
+        )
+        raw = _raw(mailbox, message_id="<both@example.com>")
+        for folder in folders:
+            self._import_from(mailbox, channel, raw, folder)
+
+        message = models.Message.objects.get(channel=channel)
+        message.thread.refresh_from_db()
+        assert message.is_archived is False
+        assert message.thread.has_active is True
+        assert message.thread.labels.filter(name="Clients").exists()
+
+    def test_folder_copy_leaves_a_received_message_in_the_inbox(self, mailbox, user):
+        """A message already received in the mailbox is not moved out of the
+        inbox by an imported copy from a folder."""
+        raw = _raw(mailbox, message_id="<received@example.com>")
+        received = _create_message_from_inbound(
+            recipient_email=str(mailbox),
+            parsed_email=parse_email(raw),
+            raw_data=raw,
+            mailbox=mailbox,
+        )
+        channel = create_import_channel(
+            recipient=mailbox, user=user, source_type=enums.ImportSource.IMAP.value
+        )
+        self._import_from(mailbox, channel, raw, "Clients")
+
+        received.refresh_from_db()
+        assert received.is_archived is False
+        assert received.thread.labels.filter(name="Clients").exists()
+
     @staticmethod
     def _sent_elsewhere_raw(mailbox):
         """A mail sent from the user's old address with this mailbox in Bcc."""

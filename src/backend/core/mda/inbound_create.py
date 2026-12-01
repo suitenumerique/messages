@@ -494,6 +494,8 @@ def _create_message_from_inbound(  # pylint: disable=too-many-arguments
                 # Extract flags handled via ThreadAccess (not Message fields)
                 import_is_unread = message_flags.pop("is_unread", True)
                 import_is_starred = message_flags.pop("_starred", False)
+                if message_flags.pop("_filed", False):
+                    message_flags.setdefault("is_archived", True)
 
                 for flag, value in message_flags.items():
                     if hasattr(message, flag):

@@ -195,6 +195,19 @@ def compute_labels_and_flags(
     ):
         message_flags["is_unread"] = False
 
+    folders = [_clean_label(label) for label in imap_labels or []]
+    if any(folder.upper() == "INBOX" for folder in folders):
+        message_flags.setdefault("is_archived", False)
+    elif (
+        any(folder not in IMAP_READ_UNREAD_LABELS for folder in folders)
+        and not is_sender
+        and not any(
+            message_flags.get(flag)
+            for flag in ("is_sender", "is_draft", "is_trashed", "is_spam")
+        )
+    ):
+        message_flags["_filed"] = True
+
     return labels_to_add, message_flags
 
 
@@ -214,6 +227,7 @@ def handle_duplicate_message(
     # Extract flags handled via ThreadAccess (not Message fields)
     import_is_unread = message_flags.pop("is_unread", True)
     import_is_starred = message_flags.pop("_starred", False)
+    message_flags.pop("_filed", None)
 
     # Overlapping archives mostly bring back flags the message already has:
     # only a real change is worth a write and a thread stats update.

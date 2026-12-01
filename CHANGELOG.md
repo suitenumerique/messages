@@ -27,6 +27,8 @@ and this project adheres to
 
 ### Changed
 
+- Archive mail imported from a folder other than the inbox, keeping the
+  folder as label; a copy in the inbox keeps the conversation there
 - Bump keycloak to 26.8.2 and refresh the Alpine 3.24 digest in the Keycloak
   image
 - Keycloak 26.8.2 rejects Admin REST API tokens without the `kc-admin-api`
