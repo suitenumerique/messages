@@ -123,8 +123,8 @@ describe("getEventEnd", () => {
         expect(getEventEnd(event)).toEqual(expected);
     });
 
-    // A Paris event at noon on the day before the change to summer time.
-    const parisEnd = (duration: string) => {
+    // A Paris event on the day before a DST change.
+    const parisEnd = (duration: string, start = "20270327T120000") => {
         const ics = [
             "BEGIN:VCALENDAR",
             "VERSION:2.0",
@@ -132,7 +132,7 @@ describe("getEventEnd", () => {
             "BEGIN:VEVENT",
             "UID:dst",
             "DTSTAMP:20270101T000000Z",
-            "DTSTART;TZID=Europe/Paris:20270327T120000",
+            `DTSTART;TZID=Europe/Paris:${start}`,
             `DURATION:${duration}`,
             "END:VEVENT",
             "END:VCALENDAR",
@@ -150,6 +150,20 @@ describe("getEventEnd", () => {
 
     it("adds the exact part after the nominal days", () => {
         expect(parisEnd("P1DT2H")).toEqual(new Date("2027-03-28T12:00:00Z"));
+    });
+
+    it("moves a skipped wall-clock time forward, like the backend", () => {
+        // 02:30 does not exist on March 28. The end is 03:30 summer time.
+        expect(parisEnd("P1D", "20270327T023000")).toEqual(
+            new Date("2027-03-28T01:30:00Z"),
+        );
+    });
+
+    it("takes the first of two repeated wall-clock times, like the backend", () => {
+        // 02:30 happens twice on October 31. The end is the summer one.
+        expect(parisEnd("P1D", "20271030T023000")).toEqual(
+            new Date("2027-10-31T00:30:00Z"),
+        );
     });
 });
 

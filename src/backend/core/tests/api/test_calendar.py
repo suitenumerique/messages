@@ -859,6 +859,25 @@ def test_stored_times_keep_the_exact_duration_of_a_changed_occurrence():
     )
 
 
+@pytest.mark.parametrize(
+    ("start", "end_utc"),
+    [
+        # 02:30 does not exist on March 28: the end is 03:30 summer time.
+        ("20270327T023000", datetime(2027, 3, 28, 1, 30, tzinfo=timezone.utc)),
+        # 02:30 happens twice on October 31: the end is the summer one.
+        ("20271030T023000", datetime(2027, 10, 31, 0, 30, tzinfo=timezone.utc)),
+    ],
+)
+def test_stored_times_end_a_nominal_day_in_a_dst_change(start, end_utc):
+    """The frontend computes the same end for a proposed time."""
+    stored = _series(f"DTSTART;TZID=Europe/Paris:{start}", "DURATION:P1D")
+
+    result = stored_times(stored, "dst@example.com", None)
+
+    assert result is not None
+    assert datetime.fromisoformat(str(result["end"])) == end_utc
+
+
 def test_stored_times_read_the_duration_of_an_escaped_uid():
     """An escaped comma in the UID does not lose the DURATION units."""
     stored = _series(

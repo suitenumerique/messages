@@ -62,10 +62,18 @@ export function getEventEnd(event: IcsEvent | undefined): Date | undefined {
     const zone = event.start.local?.timezone;
     if (!zone || !(event.duration.weeks || event.duration.days)) return end;
     const nominalMs = ((event.duration.weeks ?? 0) * 7 + (event.duration.days ?? 0)) * 86400000;
+    const exactMs = durationToMs(event.duration) - nominalMs;
     try {
-        const afterDays = new Date(start.getTime() + nominalMs);
-        const shift = zoneOffsetMs(start, zone) - zoneOffsetMs(afterDays, zone);
-        return new Date(end.getTime() + shift);
+        // The wall-clock time after the days, written as if it were UTC.
+        const wallClock = start.getTime() + zoneOffsetMs(start, zone) + nominalMs;
+        const isValid = (offset: number) =>
+            zoneOffsetMs(new Date(wallClock - offset), zone) === offset;
+        const before = zoneOffsetMs(new Date(wallClock - 86400000), zone);
+        const after = zoneOffsetMs(new Date(wallClock + 86400000), zone);
+        // Like Python with fold=0: a skipped or a repeated time takes the
+        // offset from before the change.
+        const offset = isValid(after) && !isValid(before) ? after : before;
+        return new Date(wallClock - offset + exactMs);
     } catch {
         return end;
     }
