@@ -1281,7 +1281,13 @@ export const CalendarInvite = ({
                                 event={event}
                                 language={language}
                                 mailboxId={mailboxId}
-                                icsContent={hasCalDAV ? icsContent : undefined}
+                                // The calendar list holds writable calendars
+                                // only. The search also reads the others.
+                                icsContent={
+                                    calendarsResponse && isCalDAVConfigured
+                                        ? icsContent
+                                        : undefined
+                                }
                                 isWaiting={isCalendarsPending}
                             />
                         ) : undefined

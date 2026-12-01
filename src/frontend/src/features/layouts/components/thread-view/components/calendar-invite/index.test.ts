@@ -122,6 +122,35 @@ describe("getEventEnd", () => {
         const expected = new Date("2025-06-16T00:00:00Z");
         expect(getEventEnd(event)).toEqual(expected);
     });
+
+    // A Paris event at noon on the day before the change to summer time.
+    const parisEnd = (duration: string) => {
+        const ics = [
+            "BEGIN:VCALENDAR",
+            "VERSION:2.0",
+            "PRODID:-//test//EN",
+            "BEGIN:VEVENT",
+            "UID:dst",
+            "DTSTAMP:20270101T000000Z",
+            "DTSTART;TZID=Europe/Paris:20270327T120000",
+            `DURATION:${duration}`,
+            "END:VEVENT",
+            "END:VCALENDAR",
+        ].join("\r\n");
+        return getEventEnd(convertIcsCalendar(undefined, ics).events![0]);
+    };
+
+    it("keeps the wall-clock time for the days of a duration across DST", () => {
+        expect(parisEnd("P1D")).toEqual(new Date("2027-03-28T10:00:00Z"));
+    });
+
+    it("keeps exact hours across DST", () => {
+        expect(parisEnd("PT24H")).toEqual(new Date("2027-03-28T11:00:00Z"));
+    });
+
+    it("adds the exact part after the nominal days", () => {
+        expect(parisEnd("P1DT2H")).toEqual(new Date("2027-03-28T12:00:00Z"));
+    });
 });
 
 // ─── isAllDayEvent ───────────────────────────────────────────────────────────

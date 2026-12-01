@@ -21,15 +21,54 @@ export function durationToMs(d: IcsDuration): number {
 }
 
 /**
- * Compute the end Date from an event that may use end or duration
+ * Return the offset of `timeZone` from UTC at `date`, in milliseconds.
+ *
+ * Throws a RangeError when the browser does not know `timeZone`.
+ */
+function zoneOffsetMs(date: Date, timeZone: string): number {
+    const parts = Object.fromEntries(
+        new Intl.DateTimeFormat("en-US", {
+            timeZone,
+            hourCycle: "h23",
+            year: "numeric",
+            month: "numeric",
+            day: "numeric",
+            hour: "numeric",
+            minute: "numeric",
+            second: "numeric",
+        })
+            .formatToParts(date)
+            .map((part) => [part.type, Number(part.value)]),
+    );
+    const wallClock = Date.UTC(
+        parts.year, parts.month - 1, parts.day, parts.hour, parts.minute, parts.second,
+    );
+    return wallClock - (date.getTime() - date.getUTCMilliseconds());
+}
+
+/**
+ * Compute the end Date from an event that may use end or duration.
+ *
+ * RFC 5545 section 3.8.5.3: the days and weeks of a DURATION are nominal,
+ * so they keep the wall-clock time of the start zone across a DST change.
+ * The other parts are exact. Without a known zone, all parts are exact.
  */
 export function getEventEnd(event: IcsEvent | undefined): Date | undefined {
     if (!event) return undefined;
     if (event.end) return event.end.date;
-    if (event.duration && event.start) {
-        return new Date(event.start.date.getTime() + durationToMs(event.duration));
+    if (!event.duration || !event.start) return undefined;
+    const start = event.start.date;
+    const end = new Date(start.getTime() + durationToMs(event.duration));
+    const zone = event.start.local?.timezone;
+    if (!zone || !(event.duration.weeks || event.duration.days)) return end;
+    const nominalMs = ((event.duration.weeks ?? 0) * 7 + (event.duration.days ?? 0)) * 86400000;
+    try {
+        const afterDays = new Date(start.getTime() + nominalMs);
+        const shift = zoneOffsetMs(start, zone) - zoneOffsetMs(afterDays, zone);
+        return new Date(end.getTime() + shift);
+    } catch {
+        return end;
     }
-    return undefined;
 }
 
 /**
