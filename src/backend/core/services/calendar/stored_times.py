@@ -1,18 +1,21 @@
 """Read the times of a stored event or of one of its occurrences."""
 
-import itertools
 import re
-from datetime import date, datetime, time, timedelta, timezone
+import sys
+import time
+from collections.abc import Iterator
+from contextlib import contextmanager
+from datetime import date, datetime, timedelta, timezone
+from datetime import time as day_time
+from types import FrameType
 
 from dateutil.rrule import rruleset, rrulestr
 from icalendar import Calendar as ICalendar
-from icalendar import Event, IncompleteComponent, vDDDTypes, vRecur
+from icalendar import Event, IncompleteComponent, vDDDTypes
 
-# Number of occurrences examined from the start of a series. The searched date
-# comes from an email, so the search must have a limit.
-_MAX_OCCURRENCES = 20_000
-
-_SUB_DAILY = frozenset({"SECONDLY", "MINUTELY", "HOURLY"})
+# Time limit of the search for an occurrence. The searched date comes from an
+# email, and the stored rule can come from any calendar app.
+_SEARCH_SECONDS = 0.5
 
 
 def _instant_key(value: date | datetime) -> date | datetime:
@@ -24,7 +27,9 @@ def _instant_key(value: date | datetime) -> date | datetime:
 
 def _widen(value: date | datetime) -> datetime:
     """Return a date as a date-time, because dateutil computes with date-times."""
-    return value if isinstance(value, datetime) else datetime.combine(value, time.min)
+    return (
+        value if isinstance(value, datetime) else datetime.combine(value, day_time.min)
+    )
 
 
 def _add_exact(value: date | datetime, delta: timedelta) -> date | datetime:
@@ -93,20 +98,36 @@ def _end_from_start(
     return _add_exact(start + nominal, duration - nominal)
 
 
-def _is_bounded(rrule: vRecur) -> bool:
-    """Tell if dateutil can expand the rule in a short time.
+@contextmanager
+def _time_limit(seconds: float) -> Iterator[None]:
+    """Raise TimeoutError in the current thread after ``seconds``.
 
-    The occurrence limit counts the found occurrences only. Between two of
-    them, dateutil can examine candidates for a very long time. A sub-daily
-    rule, or a BYSETPOS on times of the day, can do this without end.
-    Calendar apps do not write these rules for events.
+    Between two occurrences, dateutil can examine candidates for a very long
+    time (a BYSETPOS that never matches), or without end (INTERVAL=0). A
+    limit on the number of occurrences cannot stop it. A trace function
+    runs on each Python line, also inside dateutil, so it can.
     """
-    if str(rrule.get("FREQ", [""])[0]).upper() in _SUB_DAILY:
-        return False
-    return not (
-        rrule.get("BYSETPOS")
-        and any(rrule.get(part) for part in ("BYHOUR", "BYMINUTE", "BYSECOND"))
-    )
+    deadline = time.monotonic() + seconds
+
+    def check(_frame: FrameType, _event: str, _arg: object) -> object:
+        if time.monotonic() > deadline:
+            raise TimeoutError
+        return check
+
+    previous = sys.gettrace()
+    sys.settrace(check)
+    try:
+        yield
+    finally:
+        sys.settrace(previous)
+
+
+def _is_occurrence(rules: rruleset, target: datetime) -> bool:
+    with _time_limit(_SEARCH_SECONDS):
+        for occurrence in rules:
+            if occurrence >= target:
+                return occurrence == target
+    return False
 
 
 def _as_list(value: object) -> list:
@@ -122,16 +143,13 @@ def _occurrence_end(
 
     RRULE, RDATE and EXDATE decide. An RDATE period gives its own end. Any
     other occurrence lasts as long as the series event. The result is None
-    when the series has no occurrence at ``start``, or when its rule has no
-    short expansion. A value of another kind than DTSTART matches no
-    occurrence.
+    when the series has no occurrence at ``start``, or when the search takes
+    too long. A value of another kind than DTSTART matches no occurrence.
     """
     dtstart = _widen(series.start)
     rules = rruleset()
     rules.rdate(dtstart)
     for rrule in _as_list(series.get("RRULE")):
-        if not _is_bounded(rrule):
-            return None
         rules.rrule(rrulestr(rrule.to_ical().decode(), dtstart=dtstart))
     period_ends: dict[datetime, date | datetime] = {}
     for prop in _as_list(series.get("RDATE")):
@@ -150,17 +168,12 @@ def _occurrence_end(
             rules.exdate(_widen(item.dt))
     target = _widen(start)
     try:
-        for occurrence in itertools.islice(rules, _MAX_OCCURRENCES):
-            if occurrence == target:
-                return period_ends.get(target) or _end_from_start(
-                    series, start, raw_duration
-                )
-            if occurrence > target:
-                return None
-    except TypeError:
-        # A date-time with a time zone does not compare with one without.
+        if not _is_occurrence(rules, target):
+            return None
+    # TypeError: a date-time with a time zone does not compare with one without.
+    except (TimeoutError, TypeError):
         return None
-    return None
+    return period_ends.get(target) or _end_from_start(series, start, raw_duration)
 
 
 def _times(start: date | datetime, end: date | datetime) -> dict[str, str | bool]:

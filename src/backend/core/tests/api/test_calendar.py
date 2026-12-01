@@ -4,6 +4,7 @@
 import shutil
 import tempfile
 import threading
+import time
 from datetime import datetime, timedelta, timezone
 from unittest import mock
 from wsgiref.simple_server import WSGIRequestHandler, make_server
@@ -878,20 +879,36 @@ def test_stored_times_read_the_duration_of_an_escaped_uid():
         "FREQ=SECONDLY;BYMINUTE=0;BYSETPOS=2;COUNT=3",
         "FREQ=MINUTELY;BYHOUR=3;BYSETPOS=2;COUNT=3",
         "FREQ=HOURLY;BYMONTH=2;BYMONTHDAY=30",
-        "FREQ=DAILY;BYHOUR=1,2;BYSETPOS=3",
+        "FREQ=DAILY;INTERVAL=0",
+        "FREQ=DAILY;BYDAY=MO;BYSETPOS=2;COUNT=3",
     ],
 )
-def test_stored_times_skip_a_rule_without_a_short_expansion(rule):
-    """dateutil can search these rules for a very long time."""
+def test_stored_times_stop_a_long_search(rule):
+    """dateutil can search these rules for a very long time, or without end."""
     stored = _series(
         "DTSTART;TZID=Europe/Paris:20270320T120000", "DURATION:PT1H"
     ).replace("FREQ=WEEKLY;COUNT=3", rule)
+
+    started = time.monotonic()
+    result = stored_times(
+        stored, "dst@example.com", _recurrence_id("RECURRENCE-ID:20270321T110000Z")
+    )
+
+    assert result is None
+    assert time.monotonic() - started < 2
+
+
+def test_stored_times_find_a_late_occurrence_of_a_long_series():
+    """A daily series from 2000 needs about 10,000 steps, within the limit."""
+    stored = _series(
+        "DTSTART;TZID=Europe/Paris:20000101T120000", "DURATION:PT1H"
+    ).replace("FREQ=WEEKLY;COUNT=3", "FREQ=DAILY")
 
     result = stored_times(
         stored, "dst@example.com", _recurrence_id("RECURRENCE-ID:20270327T110000Z")
     )
 
-    assert result is None
+    assert result is not None
 
 
 def test_stored_times_expand_a_monthly_bysetpos_rule():
