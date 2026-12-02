@@ -155,6 +155,38 @@ def test_state_keeps_the_newest_replies():
 
 
 @pytest.mark.usefixtures("reply_order")
+def test_state_keeps_a_reply_whose_write_failed():
+    server = [SERIES]
+
+    def apply(ics, received_at, put=None):
+        def store(_url, body, _etag=None):
+            server[0] = body
+
+        stored = ICalendar.from_ical(server[0])
+        return _apply_to_resource(
+            ics, stored, received_at=received_at, put=put or store
+        )
+
+    failure = CalDAVTransientError("unavailable", status_code=503)
+    with mock.patch("core.services.calendar.reply_order.MAX_REPLY_ORDER_ANSWERS", 2):
+        # The answer for one date adds an exception, and the write fails.
+        with pytest.raises(CalDAVTransientError):
+            apply(
+                _reply((REGULAR, "ACCEPTED", 0), (MOVED, "ACCEPTED", 0)),
+                100.0,
+                put=mock.Mock(side_effect=failure),
+            )
+        apply(_reply((None, "DECLINED", 0)), 200.0)
+        # The task retries the reply of the failed write.
+        apply(_reply((REGULAR, "ACCEPTED", 0), (MOVED, "ACCEPTED", 0)), 100.0)
+
+    series, moved, added = ICalendar.from_ical(server[0]).walk("VEVENT")
+    assert _partstat(series) == "DECLINED"
+    assert _partstat(moved) == "ACCEPTED"
+    assert _partstat(added) == "ACCEPTED"
+
+
+@pytest.mark.usefixtures("reply_order")
 def test_state_limits_the_answers_of_its_replies():
     stored = ICalendar.from_ical(SERIES)
     with mock.patch("core.services.calendar.reply_order.MAX_REPLY_ORDER_ANSWERS", 3):

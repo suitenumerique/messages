@@ -199,19 +199,26 @@ class ReplyOrder:
         """Return ``state`` with its newest replies of the TTL.
 
         They have at most ``MAX_REPLY_ORDER_ANSWERS`` answers in all, except
-        when the newest reply has more. The older replies go into the answers
-        from before the replies. A later reply that is older than them is
-        then superseded.
+        when the newest reply has more, or when a reply is not written. The
+        older replies go into the answers from before the replies. A later
+        reply that is older than them is then superseded.
+
+        A reply that is not written stays, with the newer replies: the answers
+        from before the replies do not keep the exceptions that it adds. Such
+        replies add up only while the writes fail.
         """
         replies = state.replies
         oldest = replies[-1].at - reply_order_ttl()
         kept = [old for old in replies if old.at > oldest]
+        cut = 0
         count = 0
         for index in range(len(kept) - 1, -1, -1):
             count += len(kept[index].answers)
             if count > MAX_REPLY_ORDER_ANSWERS and index < len(kept) - 1:
-                kept = kept[index + 1 :]
+                cut = index + 1
                 break
+        pending = next((i for i, old in enumerate(kept) if not old.written), cut)
+        kept = kept[min(cut, pending) :]
         if len(kept) == len(replies):
             return state
         dropped = replies[: len(replies) - len(kept)]
