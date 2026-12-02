@@ -66,6 +66,7 @@ def _part_ics_text(parsed_email, part):
         try:
             return raw.decode("utf-8")
         except UnicodeDecodeError:
+            logger.info("Skipping text/calendar part that is not UTF-8")
             return ""
     return ""
 
@@ -154,6 +155,7 @@ def evaluate_inbound_reply(parsed_email, auth_verdict, apply_unverified):
     }
     # ``alice@a.example <bob@b.example>`` gives two addresses. The checks of
     # the sender can read Bob, and Alice must not get the answer of Bob.
+    # jmap-email keeps only the angle-addr after #884 is released.
     if len(senders) != 1:
         logger.info("iTIP REPLY From has %d addresses; skipping", len(senders))
         return None, None, None

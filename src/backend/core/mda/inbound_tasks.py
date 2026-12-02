@@ -327,9 +327,9 @@ def _enqueue_itip_reply(
     received the reply, in seconds. It gives the order of the replies.
 
     TODO(itip-ratelimit): a sender with a domain that passes DMARC can send
-    crafted replies. Each reply makes one time-range REPORT for each writable
-    calendar. Add a rate limit per sender domain and mailbox here when the
-    project has one.
+    crafted replies. Each reply can make one UID REPORT for each writable
+    calendar, and the server reads the whole calendar for it. Add a rate
+    limit per sender domain and mailbox here when the project has one.
     """
     # These imports are here to prevent an import cycle between task modules.
     from core.enums import (  # pylint: disable=import-outside-toplevel
