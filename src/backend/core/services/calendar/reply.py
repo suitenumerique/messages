@@ -5,6 +5,8 @@ from dataclasses import dataclass
 from datetime import date, datetime
 from enum import StrEnum
 
+from icalendar.error import BrokenCalendarProperty
+
 from core.services.calendar.attendees import attendee_key, attendees_of, partstat_of
 from core.services.calendar.recurrence import (
     has_rdate_period,
@@ -73,8 +75,14 @@ class Reply:
 
 
 def _date_value(prop):
-    """Return the date or date-time of a property, or None when it has none."""
-    value = getattr(prop, "dt", None)
+    """Return the date or date-time of a property, or None when it has none.
+
+    A value that does not parse gives None too.
+    """
+    try:
+        value = getattr(prop, "dt", None)
+    except BrokenCalendarProperty:
+        return None
     return value if isinstance(value, date) else None
 
 

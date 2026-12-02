@@ -409,6 +409,12 @@ def test_parse_refuses_an_invalid_recurrence_id():
     assert parse_reply(ics, ATTENDEE) == (None, "unparseable-reply")
 
 
+def test_parse_refuses_a_recurrence_id_that_does_not_parse():
+    ics = _reply(("RECURRENCE-ID:garbage", "DECLINED", 0))
+
+    assert parse_reply(ics, ATTENDEE) == (None, "unparseable-reply")
+
+
 def test_parse_does_not_match_a_letter_that_lowers_to_ascii():
     # ``str.lower()`` maps U+212A KELVIN SIGN to "k".
     ics = _reply((None, "ACCEPTED", 0)).replace(ATTENDEE, "nick@example.com")
