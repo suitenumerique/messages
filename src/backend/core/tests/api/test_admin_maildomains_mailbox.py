@@ -369,6 +369,30 @@ class TestAdminMailDomainMailboxViewSet:
         ids = [item["id"] for item in response.data["results"]]
         assert sorted(ids) == sorted({str(mb_bob.id)})
 
+    def test_admin_maildomains_mailbox_list_search_by_address(
+        self,
+        api_client,
+        domain_admin_user,
+        domain_admin_access1,
+        mail_domain1,
+    ):
+        """`?q=` holding an `@` matches the whole address, while a piece of
+        the domain name alone, shared by every mailbox, matches none."""
+        factories.MailboxFactory(domain=mail_domain1, local_part="compta")
+        factories.MailboxFactory(domain=mail_domain1, local_part="rh")
+
+        api_client.force_authenticate(user=domain_admin_user)
+        url = self.mailboxes_url(mail_domain1.pk)
+
+        response = api_client.get(url, {"q": f"COMPTA@{mail_domain1.name}"})
+        assert response.status_code == status.HTTP_200_OK
+        local_parts = [item["local_part"] for item in response.data["results"]]
+        assert local_parts == ["compta"]
+
+        response = api_client.get(url, {"q": mail_domain1.name})
+        assert response.status_code == status.HTTP_200_OK
+        assert response.data["count"] == 0
+
     def test_admin_maildomains_mailbox_list_includes_last_accessed_at(
         self,
         api_client,

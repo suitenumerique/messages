@@ -632,7 +632,7 @@ export const useMaildomainsCheckDnsCreate = <
   return useMutation(mutationOptions, queryClient);
 };
 /**
- * List mailboxes, optionally filtered by local part / contact name.
+ * List mailboxes, optionally filtered by address / contact name.
  */
 export type maildomainsMailboxesListResponse200 = {
   data: PaginatedMailboxAdminList;
