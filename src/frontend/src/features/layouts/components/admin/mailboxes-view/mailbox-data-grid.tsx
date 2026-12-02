@@ -14,6 +14,7 @@ import { addToast, ToasterItem } from "@/features/ui/components/toaster";
 import { ModalCreateOrUpdateMailbox } from "../modal-create-update-mailbox";
 import MailboxHelper from "@/features/utils/mailbox-helper";
 import { FEATURE_KEYS, useFeatureFlag } from "@/hooks/use-feature";
+import { usePagesCountSync } from "@/hooks/use-pages-count-sync";
 import { EmptyCell } from "@/features/ui/components/empty-cell";
 import { Icon } from "@/features/ui/components/icon";
 import { Trash } from "@gouvfr-lasuite/ui-components/icons";
@@ -34,7 +35,7 @@ enum MailboxEditAction {
 export const AdminMailboxDataGrid = ({ domain, pagination, searchQuery }: AdminUserDataGridProps) => {
     const { t, i18n } = useTranslation();
     const trimmedQuery = (searchQuery ?? "").trim();
-    const { data: mailboxesData, isLoading, error, refetch: refetchMailboxes } = useMaildomainsMailboxesList(domain.id, {
+    const { data: mailboxesData, isLoading, isPlaceholderData, error, refetch: refetchMailboxes } = useMaildomainsMailboxesList(domain.id, {
         page: pagination.page,
         ...(trimmedQuery ? { q: trimmedQuery } : {}),
     }, {
@@ -260,13 +261,7 @@ export const AdminMailboxDataGrid = ({ domain, pagination, searchQuery }: AdminU
         }] : []),
     ];
 
-    useEffect(() => {
-        if (mailboxesData?.data.count !== undefined) {
-            pagination.setPagesCount(
-                Math.max(1, Math.ceil(mailboxesData.data.count / pagination.pageSize))
-            );
-        }
-    }, [mailboxesData?.data.count, pagination.pageSize, pagination.setPagesCount]);
+    usePagesCountSync(pagination, isPlaceholderData ? undefined : mailboxesData?.data.count);
 
     useEffect(() => {
         if (editedMailbox) {
