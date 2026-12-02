@@ -21,9 +21,10 @@ from core.services.calendar.reply import (
     reply_events,
 )
 
-# Seconds. More than the time in which the apply task retries a reply,
-# about 40 minutes.
-REPLY_RETRY_TIME = 3600
+# Seconds. More than the time in which the apply task can still apply a
+# reply: up to one hour of waiting for a busy lock, then about 40 minutes of
+# retries.
+REPLY_RETRY_TIME = 7200
 # Past this number of answers, the oldest replies go into the answers from
 # before the replies. A later reply that is older than them is superseded.
 # Each new reply applies the stored replies again, so the limit is on the

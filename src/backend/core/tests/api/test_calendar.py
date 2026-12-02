@@ -40,7 +40,11 @@ from core.services.calendar.service import (
     CalDAVService,
     CalDAVTransientError,
 )
-from core.services.calendar.tasks import calendar_apply_reply_task
+from core.services.calendar.tasks import (
+    _apply_reply_lock_key,
+    _lock_busy_delay,
+    calendar_apply_reply_task,
+)
 
 
 class _SilentHandler(WSGIRequestHandler):
@@ -3406,7 +3410,7 @@ def test_enqueue_itip_reply_does_not_use_a_paused_caldav_channel(mailbox):
     assert delay.call_args.kwargs["user_email"] == user.email
 
 
-def _run_apply_reply_task(apply_reply_results, **kwargs):
+def _run_apply_reply_task(apply_reply_results, retries=0, **kwargs):
     """Run the task with a fake service and return the ``apply_reply`` mock."""
     service = mock.Mock()
     service.apply_reply.side_effect = apply_reply_results
@@ -3414,13 +3418,14 @@ def _run_apply_reply_task(apply_reply_results, **kwargs):
         "core.services.calendar.tasks._get_caldav_service", return_value=service
     ):
         calendar_apply_reply_task.apply(
+            retries=retries,
             kwargs={
                 "channel_id": None,
                 "user_email": "user@example.com",
                 "ics_data": "ICS",
                 "attendee_email": "alice@corp.example",
                 **kwargs,
-            }
+            },
         )
     return service.apply_reply
 
@@ -3450,23 +3455,52 @@ def test_apply_reply_task_retries_when_the_cache_fails(error):
     assert apply_reply.call_count == 1
 
 
-def test_apply_reply_task_holds_a_lock_for_the_organizer():
-    key = "calendar_apply_reply_lock:organizer@example.com"
+_LOCK_REPLY = """\
+BEGIN:VCALENDAR
+VERSION:2.0
+METHOD:REPLY
+BEGIN:VEVENT
+UID:{uid}
+DTSTAMP:20260102T000000Z
+ATTENDEE;PARTSTAT=ACCEPTED:mailto:alice@corp.example
+END:VEVENT
+END:VCALENDAR
+"""
+
+
+def _lock_key(uid="event-1", organizer="user@example.com"):
+    return _apply_reply_lock_key(
+        organizer, _LOCK_REPLY.format(uid=uid), "alice@corp.example"
+    )
+
+
+def test_apply_reply_task_holds_a_lock_for_the_event():
+    key = _lock_key(organizer="organizer@example.com")
     seen = []
 
     def apply_reply(**_kwargs):
         seen.append(cache.get(key))
         return {"applied": True, "reason": "applied"}
 
-    _run_apply_reply_task(apply_reply, organizer_email="organizer@example.com")
+    _run_apply_reply_task(
+        apply_reply,
+        organizer_email="organizer@example.com",
+        ics_data=_LOCK_REPLY.format(uid="event-1"),
+    )
 
     assert len(seen) == 1
     assert seen[0]
     assert cache.get(key) is None
 
 
+def test_apply_reply_lock_is_for_one_event():
+    assert _lock_key("event-1") == _lock_key("event-1")
+    assert _lock_key("event-1") != _lock_key("event-2")
+    assert _lock_key("event-1") != _lock_key("event-1", "other@example.com")
+
+
 def test_apply_reply_task_keeps_the_lock_of_another_task():
-    key = "calendar_apply_reply_lock:user@example.com"
+    key = _lock_key()
 
     def apply_reply(**_kwargs):
         # The lock of this task ends, and another task takes it.
@@ -3474,7 +3508,7 @@ def test_apply_reply_task_keeps_the_lock_of_another_task():
         return {"applied": True, "reason": "applied"}
 
     try:
-        _run_apply_reply_task(apply_reply)
+        _run_apply_reply_task(apply_reply, ics_data=_LOCK_REPLY.format(uid="event-1"))
         assert cache.get(key) == "another-task"
     finally:
         cache.delete(key)
@@ -3487,18 +3521,84 @@ def test_apply_reply_task_retries_after_its_time_limit():
     assert apply_reply.call_count == 2
 
 
-def test_apply_reply_task_does_not_apply_while_another_task_holds_the_lock():
-    key = "calendar_apply_reply_lock:user@example.com"
+def test_apply_reply_task_tries_again_later_while_the_lock_is_busy(settings):
+    settings.CELERY_TASK_ALWAYS_EAGER = False
+    key = _lock_key()
     cache.add(key, "locked", 60)
     try:
-        with mock.patch("core.services.calendar.tasks._APPLY_REPLY_LOCK_WAIT", 0):
+        with (
+            mock.patch("core.services.calendar.tasks.time.time", return_value=1000.0),
+            mock.patch.object(calendar_apply_reply_task, "apply_async") as requeue,
+        ):
             apply_reply = _run_apply_reply_task(
-                [{"applied": True, "reason": "applied"}]
+                [{"applied": True, "reason": "applied"}],
+                ics_data=_LOCK_REPLY.format(uid="event-1"),
+                received_at=900.0,
+                retries=3,
             )
         assert apply_reply.call_count == 0
         assert cache.get(key) == "locked"
     finally:
         cache.delete(key)
+
+    assert requeue.call_count == 1
+    kwargs = requeue.call_args.kwargs
+    assert kwargs["kwargs"]["lock_wait_since"] == 1000.0
+    assert kwargs["kwargs"]["received_at"] == 900.0
+    assert 1 <= kwargs["countdown"] <= 2
+    assert kwargs["retries"] == 3
+
+
+def test_apply_reply_task_stops_when_the_lock_stays_busy(settings):
+    settings.CELERY_TASK_ALWAYS_EAGER = False
+    key = _lock_key()
+    cache.add(key, "locked", 60)
+    try:
+        with (
+            mock.patch("core.services.calendar.tasks.time.time", return_value=5000.0),
+            mock.patch.object(calendar_apply_reply_task, "apply_async") as requeue,
+        ):
+            apply_reply = _run_apply_reply_task(
+                [{"applied": True, "reason": "applied"}],
+                ics_data=_LOCK_REPLY.format(uid="event-1"),
+                lock_wait_since=1000.0,
+            )
+    finally:
+        cache.delete(key)
+
+    assert apply_reply.call_count == 0
+    assert requeue.call_count == 0
+
+
+def test_eager_apply_reply_task_waits_for_the_lock(settings):
+    settings.CELERY_TASK_ALWAYS_EAGER = True
+    key = _lock_key()
+    cache.add(key, "locked", 60)
+
+    def release(_seconds):
+        cache.delete(key)
+
+    try:
+        with (
+            mock.patch("core.services.calendar.tasks.time.sleep", side_effect=release),
+            mock.patch.object(calendar_apply_reply_task, "apply_async") as requeue,
+        ):
+            apply_reply = _run_apply_reply_task(
+                [{"applied": True, "reason": "applied"}],
+                ics_data=_LOCK_REPLY.format(uid="event-1"),
+            )
+    finally:
+        cache.delete(key)
+
+    assert apply_reply.call_count == 1
+    requeue.assert_not_called()
+
+
+@pytest.mark.parametrize("waited", [0, 1, 10, 100, 10_000])
+def test_lock_busy_delay_grows_and_is_never_zero(waited):
+    delay = _lock_busy_delay(waited)
+    bound = min(60, max(2, waited))
+    assert bound / 2 <= delay <= bound
 
 
 @pytest.mark.parametrize(

@@ -1,10 +1,13 @@
 """Celery tasks for CalDAV calendar operations."""
 
+import hashlib
+import random
 import time
 import uuid
 from contextlib import contextmanager
 from typing import Any, Dict
 
+from django.conf import settings
 from django.core.cache import cache
 
 from celery.exceptions import SoftTimeLimitExceeded
@@ -16,6 +19,7 @@ from sentry_sdk import capture_exception
 
 from core.enums import ChannelTypes
 from core.models import Channel
+from core.services.calendar.reply import parse_reply
 from core.services.calendar.service import (
     CalDAVError,
     CalDAVService,
@@ -38,8 +42,11 @@ _APPLY_REPLY_FAILURE = "Failed to apply the inbound RSVP reply."
 _APPLY_REPLY_TIME_LIMIT = 240
 # Seconds. The lock of a worker that stops in the middle of a reply ends then.
 _APPLY_REPLY_LOCK_TTL = 300
-# Seconds that a task waits for the lock before it retries later.
-_APPLY_REPLY_LOCK_WAIT = 20
+# Seconds. A task that finds the lock busy stops waiting for it then. The
+# state of the reply order must stay longer, see REPLY_RETRY_TIME.
+_APPLY_REPLY_LOCK_WAIT_LIMIT = 3600
+# Seconds. The longest delay before the next try for a busy lock.
+_APPLY_REPLY_LOCK_MAX_DELAY = 60
 
 
 def _get_caldav_service(channel_id: str | None, user_email: str):
@@ -160,9 +167,21 @@ _APPLY_REPLY_RETRY_ERRORS = (
 )
 
 
+class _ReplyLockBusy(Exception):
+    """Another task applies a reply to the same event."""
+
+
+def _apply_reply_lock_key(organizer_email: str, ics_data: str, attendee: str) -> str:
+    """Return the cache key of the lock for the event of a reply."""
+    reply, _reason = parse_reply(ics_data, attendee)
+    uid = reply.uid if reply else ""
+    digest = hashlib.sha256(f"{organizer_email}\n{uid}".encode()).hexdigest()
+    return f"calendar_apply_reply_lock:{digest}"
+
+
 @contextmanager
-def _apply_reply_lock(organizer_email: str):
-    """Let one task at a time apply a reply to the calendar of one organizer.
+def _apply_reply_lock(key: str, wait: float = 0):
+    """Let one task at a time apply a reply to one event.
 
     Two replies for one event can arrive in the same second. Google sends one
     email for the series and one for each changed occurrence. SabreDAV does
@@ -172,15 +191,14 @@ def _apply_reply_lock(organizer_email: str):
     The time limit of the task is shorter than the lock, so the lock does not
     end while its task runs.
 
-    Raises CalDAVTransientError when the lock stays busy, so that the task
-    retries later.
+    Raises _ReplyLockBusy when another task still holds the lock after
+    ``wait`` seconds.
     """
-    key = f"calendar_apply_reply_lock:{organizer_email}"
     token = uuid.uuid4().hex
-    deadline = time.monotonic() + _APPLY_REPLY_LOCK_WAIT
+    deadline = time.monotonic() + wait
     while not cache.add(key, token, _APPLY_REPLY_LOCK_TTL):
         if time.monotonic() >= deadline:
-            raise CalDAVTransientError("Another reply is in progress")
+            raise _ReplyLockBusy
         time.sleep(0.2)
     try:
         yield
@@ -189,6 +207,16 @@ def _apply_reply_lock(organizer_email: str):
         # the lock belongs to another task: do not remove it.
         if cache.get(key) == token:
             cache.delete(key)
+
+
+def _lock_busy_delay(waited: float) -> float:
+    """Return the seconds before the next try for a busy lock.
+
+    The delay grows with the time already waited, up to a limit. Half of it
+    is random, so the tasks that wait do not all try again together.
+    """
+    delay = min(_APPLY_REPLY_LOCK_MAX_DELAY, max(2.0, waited))
+    return delay / 2 + random.uniform(0, delay / 2)  # noqa: S311
 
 
 # ignore_result: this task is fire-and-forget from the inbound hook (never
@@ -208,13 +236,14 @@ def _apply_reply_lock(organizer_email: str):
     time_limit=_APPLY_REPLY_TIME_LIMIT + 30,
 )
 def calendar_apply_reply_task(
-    self,  # pylint: disable=unused-argument
+    self,
     channel_id: str | None,
     user_email: str,
     ics_data: str,
     attendee_email: str,
     organizer_email: str | None = None,
     received_at: float | None = None,
+    lock_wait_since: float | None = None,
 ) -> Dict[str, Any]:
     """
     Apply an inbound iTIP ``METHOD:REPLY`` to the organizer's calendar.
@@ -233,6 +262,8 @@ def calendar_apply_reply_task(
             ORGANIZER matches it is updated.
         received_at: The time when the mailbox received the reply, in seconds.
             A retry does not apply the reply after a newer one.
+        lock_wait_since: The time when the task first found the lock busy, in
+            seconds, or None.
     """
     try:
         service = _get_caldav_service(channel_id, user_email)
@@ -254,8 +285,15 @@ def calendar_apply_reply_task(
             "error": "CalDAV service is not configured.",
         }
 
+    # An eager task cannot queue itself again: apply_async runs it at once and
+    # ignores the delay. It has no worker slot to keep free, so it waits for
+    # the lock. The lock ends after its TTL.
+    eager = getattr(settings, "CELERY_TASK_ALWAYS_EAGER", False)
     try:
-        with _apply_reply_lock(organizer_email or user_email):
+        key = _apply_reply_lock_key(
+            organizer_email or user_email, ics_data, attendee_email
+        )
+        with _apply_reply_lock(key, _APPLY_REPLY_LOCK_TTL if eager else 0):
             result = service.apply_reply(
                 ics_data=ics_data,
                 attendee_email=attendee_email,
@@ -267,6 +305,32 @@ def calendar_apply_reply_task(
             "result": result,
             "error": None,
         }
+    except _ReplyLockBusy:
+        now = time.time()
+        since = lock_wait_since or now
+        if eager or now - since > _APPLY_REPLY_LOCK_WAIT_LIMIT:
+            logger.warning("Apply-reply stopped: the lock stayed busy")
+            return {
+                "status": "FAILURE",
+                "result": None,
+                "error": _APPLY_REPLY_FAILURE,
+            }
+        # Not ``self.retry``: a busy lock must not use the CalDAV retries.
+        # The new task keeps their count, so it does not reset them either.
+        calendar_apply_reply_task.apply_async(
+            kwargs={
+                "channel_id": channel_id,
+                "user_email": user_email,
+                "ics_data": ics_data,
+                "attendee_email": attendee_email,
+                "organizer_email": organizer_email,
+                "received_at": received_at,
+                "lock_wait_since": since,
+            },
+            countdown=_lock_busy_delay(now - since),
+            retries=self.request.retries,
+        )
+        return {"status": "PENDING", "result": None, "error": None}
     except _APPLY_REPLY_RETRY_ERRORS:
         raise
     except CalDAVError as e:

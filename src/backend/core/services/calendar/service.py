@@ -864,7 +864,7 @@ class CalDAVService:  # pylint: disable=too-many-instance-attributes
         except CalDAVError as exc:
             if exc.status_code != 412:
                 raise
-            # The organizer lock does not stop the edits of a calendar
+            # The reply lock does not stop the edits of a calendar
             # client. Do not lose the answer: try again later.
             raise CalDAVTransientError(
                 "The event changes during the write", status_code=412
