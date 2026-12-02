@@ -2415,8 +2415,9 @@ class ImportRunSerializer(serializers.ModelSerializer):
     @staticmethod
     def _run(obj):
         # One Redis read per serialized object, not one per field: the imports
-        # list is polled every 1-2s by the grid and the header indicator while
-        # a run is live, so the ~11 method fields must share one merged_state.
+        # lists are polled by the grids and the header indicator while a run
+        # is live (every few seconds as it starts), so the ~11 method fields
+        # must share one merged_state.
         # Stashed on the row instance (not the serializer) because ``many=True``
         # reuses a single child serializer for every row.
         cached = getattr(obj, "_merged_import_state", None)
@@ -2527,6 +2528,38 @@ class ImportRunSerializer(serializers.ModelSerializer):
     def get_finished_at(self, obj):
         """ISO timestamp the run finished, or ``None``."""
         return self._run(obj).get("finished_at")
+
+
+class AdminImportRunSerializer(ImportRunSerializer):
+    """An import run listed among every import of a mail domain.
+
+    A domain-wide list mixes mailboxes and launchers, so each row also says
+    which mailbox it fills and who started it. ``mailbox`` stays the bare id:
+    acting on the run goes through ``/mailboxes/{mailbox}/imports/{id}/``.
+    """
+
+    mailbox_details = MailboxLightSerializer(source="mailbox", read_only=True)
+    created_by = UserWithoutAbilitiesSerializer(
+        source="user", read_only=True, allow_null=True
+    )
+
+    class Meta(ImportRunSerializer.Meta):
+        fields = [*ImportRunSerializer.Meta.fields, "mailbox_details", "created_by"]
+        read_only_fields = fields
+
+
+class AdminImportStatsSerializer(serializers.Serializer):  # pylint: disable=abstract-method
+    """How many import runs of a mail domain are in each list status."""
+
+    in_progress = serializers.IntegerField(
+        read_only=True,
+        help_text=(
+            "Imports in progress, but the continuous ones past their first "
+            "pass: they stay in progress for as long as they are armed."
+        ),
+    )
+    failed = serializers.IntegerField(read_only=True)
+    completed = serializers.IntegerField(read_only=True)
 
 
 class ImportUpdateSerializer(serializers.Serializer):  # pylint: disable=abstract-method

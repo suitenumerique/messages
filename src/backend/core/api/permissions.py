@@ -354,12 +354,13 @@ class IsMailboxAdmin(permissions.BasePermission):
         return False
 
     def has_object_permission(self, request, view, obj):
-        # obj is a MailboxAccess instance.
+        # obj is any instance bound to the URL mailbox through a ``mailbox``
+        # FK: a MailboxAccess, or an import run Channel.
         if not request.user or not request.user.is_authenticated:
             return False
 
         if not hasattr(obj, "mailbox") or not obj.mailbox or not obj.mailbox.domain:
-            return False  # MailboxAccess must be linked to a Mailbox with a Domain
+            return False  # The object must be linked to a Mailbox with a Domain
 
         # Ensure the object being acted upon belongs to the mailbox specified in the URL
         mailbox_id_from_url = view.kwargs.get("mailbox_id")
@@ -367,7 +368,7 @@ class IsMailboxAdmin(permissions.BasePermission):
             return False  # Object's mailbox does not match URL mailbox
 
         user = request.user
-        target_mailbox = obj.mailbox  # The mailbox related to the MailboxAccess object
+        target_mailbox = obj.mailbox
 
         # Check 1 : Is user a super user ?
         if user.is_superuser:

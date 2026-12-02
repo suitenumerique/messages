@@ -4,7 +4,7 @@ from logging import getLogger
 
 from django.conf import settings
 from django.db import transaction
-from django.db.models import Count, F, Max, Q
+from django.db.models import Count, F, Max
 from django.shortcuts import get_object_or_404
 
 from drf_spectacular.utils import (
@@ -29,6 +29,7 @@ from rest_framework.response import Response
 from core import models
 from core.api import permissions as core_permissions
 from core.api import serializers as core_serializers
+from core.api.filters import mailbox_search_filter
 from core.api.viewsets.message_template import BODIES_PARAMETER
 from core.api.viewsets.mixins import MessageTemplateResponseMixin
 from core.enums import MailDomainAbilities, MessageTemplateTypeChoices
@@ -219,9 +220,7 @@ class AdminMailDomainMailboxViewSet(
         )
         search = (self.request.query_params.get("q") or "").strip()
         if search:
-            queryset = queryset.filter(
-                Q(local_part__icontains=search) | Q(contact__name__icontains=search)
-            ).distinct()
+            queryset = queryset.filter(mailbox_search_filter(search)).distinct()
         return queryset
 
     def get_serializer(self, *args, **kwargs):
@@ -260,14 +259,15 @@ class AdminMailDomainMailboxViewSet(
                 type=OpenApiTypes.STR,
                 location=OpenApiParameter.QUERY,
                 description=(
-                    "Filter mailboxes whose local part or contact name contains this "
-                    "value (case-insensitive)."
+                    "Filter mailboxes whose local part, address or contact name "
+                    "contains this value (case-insensitive). The address is only "
+                    "matched by a value holding an `@`."
                 ),
             ),
         ],
     )
     def list(self, request, *args, **kwargs):
-        """List mailboxes, optionally filtered by local part / contact name."""
+        """List mailboxes, optionally filtered by address / contact name."""
         return super().list(request, *args, **kwargs)
 
     @extend_schema(
