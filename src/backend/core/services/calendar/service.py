@@ -24,6 +24,7 @@ import defusedxml.ElementTree as ET
 import requests
 from defusedxml.ElementTree import ParseError as DefusedParseError
 from icalendar import Calendar as ICalendar
+from icalendar.parser import Contentlines
 
 from core.mda.addresses import ascii_lower
 from core.services.calendar.attendees import attendee_key
@@ -58,6 +59,26 @@ LASUITE_NS = "http://lasuite.numerique.gouv.fr/ns/"
 # anything else is treated as no color (defensive against attacker-controlled
 # values flowing into React inline styles).
 _HEX_COLOR_RE = re.compile(r"^#(?:[0-9a-fA-F]{3}|[0-9a-fA-F]{6})$")
+
+
+def _has_uid(ics, uid):
+    """Tell if an ICS text has a UID property with the value ``uid``.
+
+    The check does not parse the calendar into components. It unfolds the
+    content lines and splits only the lines that start with "UID". A UID in
+    the value of another property, such as SUMMARY, does not match. The value
+    must be equal to ``uid``, with the same case.
+    """
+    for line in Contentlines.from_ical(ics):
+        if line[:3].upper() != "UID":
+            continue
+        try:
+            name, _params, value = line.parts()
+        except ValueError:
+            continue
+        if name.upper() == "UID" and value == uid:
+            return True
+    return False
 
 
 class ITIPMethod(StrEnum):
@@ -565,11 +586,45 @@ class CalDAVService:  # pylint: disable=too-many-instance-attributes
         ]
 
     def _find_by_uid(self, calendar_url, uid):
-        """Return ``(href, etag, calendar_data)`` for each event with ``uid``.
+        """Yield ``(href, etag, calendar_data)`` for the events with ``uid``.
 
         The href is the real path of the resource and the etag its version.
         A write back needs both, with If-Match.
+
+        First, it reads the resource ``<uid>.ics``. The clients of the suite
+        give this name to an event, so this GET usually finds it. The REPORT
+        runs only when the caller asks for more events. It searches the whole
+        calendar, and its ``text-match`` also finds each UID that contains
+        ``uid``. Only the events with exactly ``uid`` come out. The resource
+        of the GET does not come out again with the same ETag. Without an
+        ETag, nothing tells that it is the same version, so it can come out
+        again.
         """
+        found = None
+        url = self._event_url(calendar_url, uid)
+        ics, etag = self._probe_resource(url) if url else (None, None)
+        if ics is not None:
+            found = (url, etag) if etag else None
+            yield url, etag, ics
+        for href, etag, data in self._report_by_uid(calendar_url, uid):
+            if (href, etag) != found and _has_uid(data, uid):
+                yield href, etag, data
+
+    def _probe_resource(self, url):
+        """Return ``(ics_text, etag)`` of a resource that may not exist.
+
+        A resource that does not exist, or that the user cannot read, gives
+        ``(None, None)``. A server can answer 403 for a name that it refuses.
+        """
+        try:
+            return self._get_resource(url)
+        except CalDAVError as exc:
+            if exc.status_code != 403:
+                raise
+            return None, None
+
+    def _report_by_uid(self, calendar_url, uid):
+        """Return ``(href, etag, calendar_data)`` for each event whose UID contains ``uid``."""
         body = (
             '<?xml version="1.0"?>'
             '<c:calendar-query xmlns:d="DAV:" xmlns:c="urn:ietf:params:xml:ns:caldav">'
@@ -628,7 +683,12 @@ class CalDAVService:  # pylint: disable=too-many-instance-attributes
             )
 
     def _get_resource(self, resource_url):
-        """Return ``(ics_text, etag)`` for a resource, or ``(None, None)`` if gone."""
+        """Return ``(ics_text, etag)`` for a resource, or ``(None, None)`` if gone.
+
+        It reads the text as UTF-8 (RFC 5545 §3.1.4). Without a charset in
+        Content-Type, Requests reads a ``text/*`` answer as Latin-1. For text
+        that is not UTF-8, it keeps the decoding of Requests.
+        """
         try:
             resp = self._request(
                 "GET", resource_url, headers={"Accept": "text/calendar"}
@@ -637,7 +697,11 @@ class CalDAVService:  # pylint: disable=too-many-instance-attributes
             if exc.status_code == 404:
                 return None, None
             raise
-        return resp.text, (resp.headers.get("ETag") or "").strip()
+        etag = (resp.headers.get("ETag") or "").strip()
+        try:
+            return resp.content.decode("utf-8"), etag
+        except UnicodeDecodeError:
+            return resp.text, etag
 
     @staticmethod
     def _summarize_event(ics_text, calendar_name):
@@ -1037,6 +1101,18 @@ class CalDAVService:  # pylint: disable=too-many-instance-attributes
 
         return _norm(cand) is not None and _norm(cand) == _norm(base)
 
+    @staticmethod
+    def _event_url(calendar_url, uid):
+        """Return the URL ``<uid>.ics`` in a calendar.
+
+        It returns None for a UID that is not safe in a path. The UID can come
+        from an email. A path separator, "..", CR, LF or NUL can move the URL
+        out of the calendar collection.
+        """
+        if not uid or any(c in uid for c in "/\\\r\n\x00") or ".." in uid:
+            return None
+        return calendar_url.rstrip("/") + "/" + quote(uid, safe="") + ".ics"
+
     def _put_event(self, calendar_url, ics_data):
         uid = ""
         try:
@@ -1046,15 +1122,9 @@ class CalDAVService:  # pylint: disable=too-many-instance-attributes
                 break
         except Exception:  # pylint: disable=broad-exception-caught
             logger.debug("Could not extract UID from ICS, using random", exc_info=True)
-        # UID comes from attacker-controlled ICS data — reject path
-        # separators, traversal sequences and CRLF/NUL before percent-encoding
-        # so the event URL cannot escape the calendar collection.
-        if uid and (any(c in uid for c in "/\\\r\n\x00") or ".." in uid):
-            uid = ""
-        if not uid:
-            uid = str(uuid.uuid4())
-
-        event_url = calendar_url.rstrip("/") + "/" + quote(uid, safe="") + ".ics"
+        event_url = self._event_url(calendar_url, uid) or self._event_url(
+            calendar_url, str(uuid.uuid4())
+        )
         data = ics_data.encode("utf-8") if isinstance(ics_data, str) else ics_data
         self._request(
             "PUT",

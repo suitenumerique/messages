@@ -4,6 +4,7 @@
 from unittest import mock
 
 import pytest
+import requests
 from icalendar import Calendar as ICalendar
 
 from core.services.calendar.reply import (
@@ -17,6 +18,7 @@ from core.services.calendar.service import (
     CalDAVError,
     CalDAVService,
     CalDAVTransientError,
+    _has_uid,
 )
 
 ATTENDEE = "attendee@example.com"
@@ -674,3 +676,169 @@ def test_sabredav_answer_for_an_occurrence_without_exception_adds_one():
     assert _partstat(added) == "ACCEPTED"
     assert added["SEQUENCE"] == 2
     assert added["DTSTART"].to_ical() == b"20260330T100000"
+
+
+CALENDAR = "http://caldav.example/cal/"
+
+
+def test_find_by_uid_reads_the_uid_resource_first():
+    service = CalDAVService(url="http://caldav.example/")
+    with (
+        mock.patch.object(service, "_get_resource", return_value=(SERIES, '"1"')),
+        mock.patch.object(service, "_report_by_uid") as report,
+    ):
+        found = service._find_by_uid(CALENDAR, "series@example.com")
+        assert next(found) == (CALENDAR + "series%40example.com.ics", '"1"', SERIES)
+
+    report.assert_not_called()
+
+
+def test_apply_reply_does_not_search_when_the_uid_resource_matches():
+    service = CalDAVService(url="http://caldav.example/")
+    ics = _reply((None, "ACCEPTED", 0))
+    with (
+        mock.patch.object(service, "list_calendars", return_value=[{"id": CALENDAR}]),
+        mock.patch.object(service, "_get_resource", return_value=(SERIES, '"1"')),
+        mock.patch.object(service, "_report_by_uid") as report,
+        mock.patch.object(service, "_put_resource"),
+    ):
+        result = service.apply_reply(ics, ATTENDEE)
+
+    assert result["applied"] is True
+    report.assert_not_called()
+
+
+def test_find_by_uid_searches_when_the_uid_resource_is_missing():
+    service = CalDAVService(url="http://caldav.example/")
+    other = (CALENDAR + "other.ics", '"2"', SERIES)
+    with (
+        mock.patch.object(service, "_get_resource", return_value=(None, None)),
+        mock.patch.object(service, "_report_by_uid", return_value=[other]),
+    ):
+        assert list(service._find_by_uid(CALENDAR, "series@example.com")) == [other]
+
+
+def test_find_by_uid_gives_the_uid_resource_once():
+    service = CalDAVService(url="http://caldav.example/")
+    event = (CALENDAR + "series%40example.com.ics", '"1"', SERIES)
+    with (
+        mock.patch.object(service, "_get_resource", return_value=(SERIES, '"1"')),
+        mock.patch.object(service, "_report_by_uid", return_value=[event]),
+    ):
+        assert list(service._find_by_uid(CALENDAR, "series@example.com")) == [event]
+
+
+def test_find_by_uid_keeps_a_search_result_at_the_uid_resource_that_was_missing():
+    # The event comes to <uid>.ics between the GET and the REPORT.
+    service = CalDAVService(url="http://caldav.example/")
+    event = (CALENDAR + "series%40example.com.ics", '"2"', SERIES)
+    with (
+        mock.patch.object(service, "_get_resource", return_value=(None, None)),
+        mock.patch.object(service, "_report_by_uid", return_value=[event]),
+    ):
+        assert list(service._find_by_uid(CALENDAR, "series@example.com")) == [event]
+
+
+def test_find_by_uid_searches_when_the_uid_resource_is_forbidden():
+    service = CalDAVService(url="http://caldav.example/")
+    other = (CALENDAR + "other.ics", '"2"', SERIES)
+    forbidden = CalDAVError("forbidden", status_code=403)
+    with (
+        mock.patch.object(service, "_get_resource", side_effect=forbidden),
+        mock.patch.object(service, "_report_by_uid", return_value=[other]),
+    ):
+        assert list(service._find_by_uid(CALENDAR, "series@example.com")) == [other]
+
+
+def test_find_by_uid_keeps_a_new_version_at_the_uid_resource():
+    # The GET gives another event. Then the event of the UID moves there.
+    service = CalDAVService(url="http://caldav.example/")
+    url = CALENDAR + "series%40example.com.ics"
+    old = SERIES.replace("series@example.com", "old@example.com")
+    with (
+        mock.patch.object(service, "_get_resource", return_value=(old, '"1"')),
+        mock.patch.object(
+            service, "_report_by_uid", return_value=[(url, '"2"', SERIES)]
+        ),
+    ):
+        found = list(service._find_by_uid(CALENDAR, "series@example.com"))
+
+    assert found == [(url, '"1"', old), (url, '"2"', SERIES)]
+
+
+def test_find_by_uid_keeps_the_uid_resource_without_etag():
+    # Without an ETag, the REPORT result can be a newer version.
+    service = CalDAVService(url="http://caldav.example/")
+    event = (CALENDAR + "series%40example.com.ics", "", SERIES)
+    with (
+        mock.patch.object(service, "_get_resource", return_value=(SERIES, "")),
+        mock.patch.object(service, "_report_by_uid", return_value=[event]),
+    ):
+        found = list(service._find_by_uid(CALENDAR, "series@example.com"))
+
+    assert found == [event, event]
+
+
+def test_find_by_uid_does_not_read_an_unsafe_uid_resource():
+    service = CalDAVService(url="http://caldav.example/")
+    with (
+        mock.patch.object(service, "_get_resource") as get,
+        mock.patch.object(service, "_report_by_uid", return_value=[]),
+    ):
+        assert not list(service._find_by_uid(CALENDAR, "../other/event"))
+
+    get.assert_not_called()
+
+
+def test_find_by_uid_keeps_only_the_search_results_with_the_exact_uid():
+    service = CalDAVService(url="http://caldav.example/")
+    near = [
+        (f"{CALENDAR}{i}.ics", '"1"', SERIES.replace("series@", f"x{i}-series@"))
+        for i in range(50)
+    ]
+    exact = (CALENDAR + "event.ics", '"2"', SERIES)
+    with (
+        mock.patch.object(service, "_get_resource", return_value=(None, None)),
+        mock.patch.object(service, "_report_by_uid", return_value=[*near, exact]),
+    ):
+        assert list(service._find_by_uid(CALENDAR, "series@example.com")) == [exact]
+
+
+@pytest.mark.parametrize(
+    "line, uid",
+    [
+        ("UID:a\\,b", "a,b"),
+        ('UID;X-PARAM="x:y":abc', "abc"),
+        ("uid:abc", "abc"),
+        ("UID:" + "u" * 80 + "\r\n " + "v", "u" * 80 + "v"),
+    ],
+)
+def test_has_uid_reads_the_uid_line(line, uid):
+    ics = (
+        f"BEGIN:VCALENDAR\r\nBEGIN:VEVENT\r\n{line}\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n"
+    )
+    assert _has_uid(ics, uid)
+    assert not _has_uid(ics, uid[:-1])
+
+
+def test_has_uid_does_not_read_another_property():
+    ics = "BEGIN:VEVENT\r\nSUMMARY:UID:abc\r\nX-UID:abc\r\nEND:VEVENT\r\n"
+    assert not _has_uid(ics, "abc")
+
+
+def test_get_resource_reads_utf8_without_a_charset():
+    service = CalDAVService(url="http://caldav.example/")
+    response = requests.Response()
+    response.status_code = 200
+    response._content = SERIES.replace(
+        "BEGIN:VEVENT", "BEGIN:VEVENT\nSUMMARY:Réunion", 1
+    ).encode()
+    response.headers["Content-Type"] = "text/calendar"
+    response.headers["ETag"] = '"1"'
+    # What Requests does for a text/* answer without a charset.
+    response.encoding = "ISO-8859-1"
+    with mock.patch.object(service, "_request", return_value=response):
+        ics, etag = service._get_resource(CALENDAR + "event.ics")
+
+    assert "SUMMARY:Réunion" in ics
+    assert etag == '"1"'
