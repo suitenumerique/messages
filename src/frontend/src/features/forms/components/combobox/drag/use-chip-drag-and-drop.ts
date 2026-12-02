@@ -61,7 +61,8 @@ type UseChipDragAndDropParams = {
     disabled?: boolean,
     /** The chips, by value, in their order. */
     values: string[],
-    onValuesChange: (values: string[]) => void,
+    /** `silent` when another field tells the change instead. */
+    onValuesChange: (values: string[], options?: { silent?: boolean }) => void,
     canonical: (value: string) => string,
     /** The chips selected together, which a drag of one of them takes along. */
     selectedValues: string[],
@@ -206,7 +207,8 @@ export const useChipDragAndDrop = ({
             setDraggedValues([]);
             const taken = endChipDrag();
             if (taken.length > 0) {
-                onValuesChange(values.filter((kept) => !taken.includes(kept)));
+                // Moved: the field taking them tells they were added there.
+                onValuesChange(values.filter((kept) => !taken.includes(kept)), { silent: true });
                 clearSelection();
             }
             // Otherwise, what was being typed would stay in the input, a later

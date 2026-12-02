@@ -96,7 +96,10 @@ const clickContextMenuItem = async (item: HTMLElement) => {
 // Translations load over HTTP, which suspends `useTranslation` forever in
 // jsdom; the labels themselves are not what is under test here.
 vi.mock("react-i18next", () => ({
-    useTranslation: () => ({ t: (key: string) => key }),
+    useTranslation: () => ({
+        t: (key: string, options?: Record<string, unknown>) =>
+            key.replace(/{{(\w+)}}/g, (_, name: string) => String(options?.[name] ?? "")),
+    }),
 }));
 
 const WARNING = "Accented characters before the @: delivery is not guaranteed.";
@@ -698,6 +701,16 @@ describe("ComboBox chip drag and drop", () => {
         dispatch(target, "drop", dataTransfer);
         dispatch(chip, "dragend", dataTransfer);
     };
+
+    it("tells the move in the field taking the chip only", async () => {
+        const { toField, ccField } = await renderFields({ to: [ALICE] });
+        const statusOf = (field: Element) => field.querySelector('[role="status"]')!.textContent!.trim();
+
+        drag(chipOf(toField), wrapperOf(ccField));
+
+        expect(statusOf(toField)).toBe("");
+        expect(statusOf(ccField)).toBe(`${ALICE} added`);
+    });
 
     it("moves a chip to another field of its group", async () => {
         const { toField, ccField, onToChange, onCcChange } = await renderFields({ to: [ALICE] });
@@ -1595,6 +1608,51 @@ describe("ComboBox chip selection and clipboard", () => {
     });
 });
 
+describe("ComboBox menu state", () => {
+    const BOB = "bob@example.com";
+
+    const mounted: { root: Root, container: HTMLElement }[] = [];
+    afterEach(() => {
+        act(() => {
+            mounted.splice(0).forEach(({ root, container }) => {
+                root.unmount();
+                container.remove();
+            });
+        });
+    });
+
+    const renderTyped = async (options: { label: string, value: string }[]) => {
+        const container = document.createElement("div");
+        document.body.appendChild(container);
+        const root = createRoot(container);
+        mounted.push({ root, container });
+        await act(async () => {
+            root.render(
+                <CunninghamProvider>
+                <ContextMenuProvider>
+                    <ComboBox label="To" options={options} />
+                </ContextMenuProvider>
+                </CunninghamProvider>
+            );
+        });
+        const input = container.querySelector<HTMLInputElement>("input:not([type=hidden])")!;
+        await act(async () => {
+            input.focus();
+        });
+        await typeInto(input, "bo");
+        return input;
+    };
+
+    it("tells the menu expanded only while it offers something", async () => {
+        const withoutOptions = await renderTyped([]);
+        expect(withoutOptions.getAttribute("aria-expanded")).toBe("false");
+        expect(withoutOptions.getAttribute("aria-activedescendant") ?? "").toBe("");
+
+        const withOptions = await renderTyped([{ label: BOB, value: BOB }]);
+        expect(withOptions.getAttribute("aria-expanded")).toBe("true");
+    });
+});
+
 describe("ComboBox controlled value", () => {
     const ALICE = "alice@example.com";
     const BOB = "bob@example.com";
@@ -1885,5 +1943,107 @@ describe("ComboBox leaving the input", () => {
         expect(onChange).not.toHaveBeenCalled();
         // Not an address: left to fix.
         expect(input.value).toBe("bo");
+    });
+});
+
+describe("ComboBox announcements", () => {
+    const ALICE = "alice@example.com";
+    const BOB = "bob@example.com";
+    const CAROL = "carol@example.com";
+    const lowerCase = (value: string) => value.toLowerCase();
+
+    const mounted: { root: Root, container: HTMLElement }[] = [];
+    afterEach(() => {
+        act(() => {
+            mounted.splice(0).forEach(({ root, container }) => {
+                root.unmount();
+                container.remove();
+            });
+        });
+    });
+
+    const renderField = async ({ defaultValue = [ALICE], valueTransformer }: { defaultValue?: string[], valueTransformer?: (value: string) => string } = {}) => {
+        const container = document.createElement("div");
+        document.body.appendChild(container);
+        const root = createRoot(container);
+        mounted.push({ root, container });
+        await act(async () => {
+            root.render(
+                <CunninghamProvider>
+                <ContextMenuProvider>
+                    <ComboBox
+                        label="To"
+                        options={[{ label: BOB, value: BOB }]}
+                        defaultValue={defaultValue}
+                        clearable
+                        valueValidator={MailHelper.isValidEmail}
+                        splitValues={MailHelper.splitAddressList}
+                        valueTransformer={valueTransformer}
+                    />
+                </ContextMenuProvider>
+                </CunninghamProvider>
+            );
+        });
+        const input = container.querySelector<HTMLInputElement>("input:not([type=hidden])")!;
+        await act(async () => {
+            input.focus();
+        });
+        const region = () => container.querySelector('[role="status"]')!;
+        return { container, input, status: () => region().textContent!.trim(), raw: () => region().textContent };
+    };
+
+    const pressKey = async (target: Element | null, init: KeyboardEventInit) => {
+        await act(async () => {
+            target!.dispatchEvent(new KeyboardEvent("keydown", { bubbles: true, cancelable: true, ...init }));
+        });
+    };
+    const paste = (target: Element, text: string) => {
+        const event = new Event("paste", { bubbles: true, cancelable: true });
+        Object.defineProperty(event, "clipboardData", { value: { getData: () => text } });
+        act(() => {
+            target.dispatchEvent(event);
+        });
+    };
+
+    it("tells nothing of the value it starts with, made canonical or not", async () => {
+        const { container, status } = await renderField({ defaultValue: ["Alice@EXAMPLE.com"], valueTransformer: lowerCase });
+
+        expect(container.querySelector('[role="status"]')!.getAttribute("aria-live")).toBe("polite");
+        expect(status()).toBe("");
+    });
+
+    it("tells a suggestion completed with Tab, the focus staying in the input", async () => {
+        const { input, status } = await renderField();
+        await typeInto(input, "bo");
+
+        await pressKey(input, { key: "Tab" });
+
+        expect(document.activeElement).toBe(input);
+        expect(status()).toBe(`${BOB} added`);
+    });
+
+    it("tells the chips removed, one with the keyboard or all at once", async () => {
+        const { container, input, status } = await renderField({ defaultValue: [ALICE, BOB, CAROL] });
+
+        await pressKey(input, { key: "Backspace" });
+        await pressKey(document.activeElement, { key: "Backspace" });
+        expect(status()).toBe(`${CAROL} removed`);
+
+        await act(async () => {
+            container.querySelector<HTMLButtonElement>(".c__select__inner__actions__clear")!.click();
+        });
+        expect(status()).toBe("2 items removed");
+    });
+
+    it("tells how many values a paste added, again when it is the same message", async () => {
+        const { input, status, raw } = await renderField({ defaultValue: [] });
+
+        paste(input, `${BOB}, ${CAROL}`);
+        expect(status()).toBe("2 items added");
+        const first = raw();
+        paste(input, `${ALICE}, dave@example.com`);
+
+        expect(status()).toBe("2 items added");
+        expect(raw()).not.toBe(first);
     });
 });
