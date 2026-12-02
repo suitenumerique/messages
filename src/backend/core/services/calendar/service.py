@@ -873,7 +873,7 @@ class CalDAVService:  # pylint: disable=too-many-instance-attributes
             reply, received_at=received_at, organizer=attendee_key(organizer_email)
         )
 
-        for calendar in self.list_calendars(writable_only=True):
+        for calendar in self._organizer_calendars(reply.organizer):
             for resource_url, etag, stored_ics in self._find_by_uid(
                 calendar["id"], reply.uid
             ):
@@ -890,6 +890,27 @@ class CalDAVService:  # pylint: disable=too-many-instance-attributes
 
         logger.info("No stored event matches iTIP REPLY UID %r", reply.uid)
         return {"applied": False, "reason": ReplyOutcome.NO_MATCHING_EVENT}
+
+    def _organizer_calendars(self, organizer):
+        """Return the writable calendars that can be of ``organizer``.
+
+        An attendee of the event can also be a user of the mailbox. The server
+        then puts a copy of the event in a calendar of that user, with the same
+        UID and ORGANIZER. That copy is not the event of the organizer, so a
+        calendar of another owner is left out. A calendar with no known owner
+        stays, after the calendars of the organizer.
+        """
+        calendars = self.list_calendars(writable_only=True)
+        if not organizer:
+            return calendars
+        owned, unknown = [], []
+        for calendar in calendars:
+            owner = attendee_key(calendar.get("owner_email"))
+            if owner == organizer:
+                owned.append(calendar)
+            elif not owner:
+                unknown.append(calendar)
+        return owned + unknown
 
     @staticmethod
     def _is_reply_target(stored, reply):

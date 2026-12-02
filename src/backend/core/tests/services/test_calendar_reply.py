@@ -708,6 +708,43 @@ def test_apply_reply_does_not_search_when_the_uid_resource_matches():
     report.assert_not_called()
 
 
+@pytest.mark.parametrize(
+    ("owners", "written"),
+    [
+        (["bob@example.com", "organizer@example.com"], "team"),
+        (["bob@example.com", None], "team"),
+        ([None, "organizer@example.com"], "team"),
+        ([None, None], "bob"),
+        (["bob@example.com", "alice@example.com"], None),
+    ],
+)
+def test_apply_reply_writes_to_a_calendar_of_the_organizer(owners, written):
+    # Bob is an attendee and a user of the mailbox. His calendar has a copy of
+    # the event, with the same UID and ORGANIZER.
+    service = CalDAVService(url="http://caldav.example/")
+    calendars = [
+        {"id": f"http://caldav.example/{name}/", "owner_email": owner}
+        for name, owner in zip(("bob", "team"), owners, strict=True)
+    ]
+    with (
+        mock.patch.object(service, "list_calendars", return_value=calendars),
+        mock.patch.object(service, "_get_resource", return_value=(SERIES, '"1"')),
+        mock.patch.object(service, "_put_resource") as put,
+    ):
+        result = service.apply_reply(
+            _reply((None, "ACCEPTED", 0)),
+            ATTENDEE,
+            organizer_email="organizer@example.com",
+        )
+
+    if written is None:
+        assert result == {"applied": False, "reason": "no-matching-event"}
+        put.assert_not_called()
+        return
+    assert result["applied"] is True
+    assert put.call_args.args[0].startswith(f"http://caldav.example/{written}/")
+
+
 def test_find_by_uid_searches_when_the_uid_resource_is_missing():
     service = CalDAVService(url="http://caldav.example/")
     other = (CALENDAR + "other.ics", '"2"', SERIES)
