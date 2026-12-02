@@ -16,6 +16,8 @@ export const SILENT_LOGIN_RETRY_INTERVAL = 30 * 1000; // 30 seconds
 export const APP_STORAGE_PREFIX = "messages_";
 export const SESSION_EXPIRED_KEY = APP_STORAGE_PREFIX + "session_expired";
 export const PREFER_SEND_MODE_KEY = APP_STORAGE_PREFIX + "prefer-send-mode";
+// Hiding a suggestion asks for a confirmation once a session.
+export const HIDE_SUGGESTION_CONFIRMED_KEY = APP_STORAGE_PREFIX + "hide-suggestion-confirmed";
 export const THEME_KEY = APP_STORAGE_PREFIX + "theme";
 export const MESSAGE_IMPORT_TASK_KEY = APP_STORAGE_PREFIX + "message-import-task";
 export const EXTERNAL_IMAGES_CONSENT_KEY = APP_STORAGE_PREFIX + "external-images-consent";
