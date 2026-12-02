@@ -108,6 +108,43 @@ describe('MailHelper', () => {
     });
   });
 
+  describe('splitAddressList', () => {
+    it.each([
+      ['a list separated by commas, semicolons and line breaks', 'a@example.com, b@example.com;c@example.com\nd@example.com', ['a@example.com', 'b@example.com', 'c@example.com', 'd@example.com']],
+      ['addresses separated by spaces', 'a@example.com  b@example.com', ['a@example.com', 'b@example.com']],
+      ['a named address', 'Alice Martin <alice@example.com>', ['alice@example.com']],
+      ['a quoted name holding a comma', '"Martin, Alice" <alice@example.com>, bob@example.com', ['alice@example.com', 'bob@example.com']],
+      ['named addresses separated by spaces only', 'Alice <a@example.com> Bob <b@example.com>', ['a@example.com', 'b@example.com']],
+      ['an address before a named one', 'bob@example.com Alice <a@example.com>', ['bob@example.com', 'a@example.com']],
+      ['mailto links', 'mailto:a@example.com, <MAILTO:b@example.com>', ['a@example.com', 'b@example.com']],
+      ['mailto links with a query, several and encoded addresses', 'mailto:a@example.com?subject=Hi, <mailto:b%40example.com,c@example.com?cc=d@example.com>', ['a@example.com', 'b@example.com', 'c@example.com']],
+      ['escaped quotes in a quoted name', '"Team \\"billing@example.com desk\\"" <accounts@example.org>', ['accounts@example.org']],
+      ['an escaped backslash ending a quoted name', '"Ops \\\\" <ops@example.org>', ['ops@example.org']],
+      ['a quoted name holding escaped quotes, alone', '"Team \\"billing@example.com\\""', ['Team "billing@example.com"']],
+      ['a Markdown link to a mailto URL', '[Martin, Alice](mailto:alice@example.com), bob@example.com', ['alice@example.com', 'bob@example.com']],
+      ['a Markdown link whose text is another address', '[attacker@evil.test](mailto:support@example.com)', ['support@example.com']],
+      ['a Markdown link to anything else, kept as it is', '[docs](https://example.com) bob@example.com', ['[docs](https://example.com)', 'bob@example.com']],
+      ['a quoted address', '"a@example.com"', ['a@example.com']],
+      ['a start of address, kept to be typed on', 'ali', ['ali']],
+      ['words not naming any address', 'not an address, bob@example.com', ['not', 'an', 'address', 'bob@example.com']],
+      ['unclosed quotes and angle brackets', '"Alice <alice@example.com', ['"Alice', '<alice@example.com']],
+      ['nothing but separators', ' ,; \n', []],
+    ])('should split %s', (_case, text, expected) => {
+      expect(MailHelper.splitAddressList(text)).toEqual(expected);
+    });
+
+    it.each([
+      ['unclosed angle brackets', () => '<'.repeat(1_000_000)],
+      ['escaped quotes left open', () => `"${'\\"'.repeat(500_000)}`],
+      ['link openings before a single link', () => `${'['.repeat(500_000)}](${'x'.repeat(500_000)})`],
+    ])('should go through %s at once', (_case, build) => {
+      const text = build();
+      const start = performance.now();
+      expect(MailHelper.splitAddressList(text)).toEqual([text]);
+      expect(performance.now() - start).toBeLessThan(1000);
+    });
+  });
+
   describe('areRecipientsValid', () => {
     it('should validate multiple valid emails', () => {
       const recipients = ['test1@example.com', 'test2@example.com'];

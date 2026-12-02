@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { ContextMenuProvider, CunninghamProvider, ModalProvider, useModals } from "@gouvfr-lasuite/ui-components";
@@ -601,10 +601,616 @@ describe("ComboBox option action opening a modal", () => {
     });
 });
 
-describe("ComboBox chips", () => {
+describe("ComboBox chip drag and drop", () => {
+    const ALICE = "alice@example.com";
+
+    /** jsdom has no DataTransfer: what the handlers use of it. */
+    const createDataTransfer = () => {
+        const data = new Map<string, string>();
+        return {
+            get types() { return Array.from(data.keys()); },
+            setData: (type: string, value: string) => { data.set(type, value); },
+            getData: (type: string) => data.get(type) ?? "",
+            effectAllowed: "uninitialized",
+            dropEffect: "none",
+            setDragImage: vi.fn<(image: Element, x: number, y: number) => void>(),
+        };
+    };
+    type FakeDataTransfer = ReturnType<typeof createDataTransfer>;
+
+    const dispatch = (
+        target: Element,
+        type: string,
+        dataTransfer: FakeDataTransfer,
+        { clientX = 0, clientY = 0 }: { clientX?: number, clientY?: number } = {},
+    ) => {
+        const event = new Event(type, { bubbles: true, cancelable: true });
+        Object.defineProperties(event, {
+            dataTransfer: { value: dataTransfer },
+            clientX: { value: clientX },
+            clientY: { value: clientY },
+        });
+        act(() => {
+            target.dispatchEvent(event);
+        });
+        return event;
+    };
+
+    const mounted: { root: Root, container: HTMLElement }[] = [];
+    afterEach(() => {
+        act(() => {
+            // A drag a test left running would keep the page accepting drops.
+            window.dispatchEvent(new Event("dragend"));
+            mounted.splice(0).forEach(({ root, container }) => {
+                root.unmount();
+                container.remove();
+            });
+        });
+    });
+
+    const renderFields = async ({ to = [], cc = [], ccGroup = "recipients", toOptions = [] }: { to?: string[], cc?: string[], ccGroup?: string, toOptions?: { label: string, value: string }[] } = {}) => {
+        const onToChange = vi.fn();
+        const onCcChange = vi.fn();
+        const container = document.createElement("div");
+        document.body.appendChild(container);
+        const root = createRoot(container);
+        mounted.push({ root, container });
+        await act(async () => {
+            root.render(
+                <CunninghamProvider>
+                <ContextMenuProvider>
+                    <ComboBox label="To" options={toOptions} defaultValue={to} dragGroup="recipients" onChange={onToChange} />
+                    <ComboBox label="Cc" options={[]} defaultValue={cc} dragGroup={ccGroup} onChange={onCcChange} />
+                </ContextMenuProvider>
+                </CunninghamProvider>
+            );
+        });
+        const [toField, ccField] = Array.from(container.querySelectorAll(".c__combobox"));
+        return { toField, ccField, onToChange, onCcChange };
+    };
+
+    const nextFrame = () => act(() => new Promise<void>((resolve) => {
+        requestAnimationFrame(() => resolve());
+    }));
+
+    const chipOf = (field: Element) => field.querySelector(".c__combobox__chip")!;
+    const wrapperOf = (field: Element) => field.querySelector(".c__combobox__wrapper")!;
+
+    const ghost = () => document.querySelector<HTMLElement>(".c__combobox__chip-ghost");
+    const chipsIn = (field: Element) => Array.from(field.querySelectorAll<HTMLElement>(".c__combobox__chip"));
+    const draggingIn = (field: Element) => chipsIn(field)
+        .filter((chip) => chip.classList.contains("c__combobox__chip--dragging"))
+        .map((chip) => chip.querySelector(".c__combobox__chip__label")?.textContent);
+    const clickChip = (chip: Element, init: MouseEventInit = {}) => {
+        act(() => {
+            chip.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true, ...init }));
+        });
+    };
+
+    /**
+     * Drags `chip` over `target`, drops it there and ends: the page accepts a
+     * chip dragged with a mouse anywhere, only its fields act on it.
+     */
+    const drag = (chip: Element, target: Element) => {
+        const dataTransfer = createDataTransfer();
+        dispatch(chip, "dragstart", dataTransfer);
+        dispatch(target, "dragover", dataTransfer);
+        dispatch(target, "drop", dataTransfer);
+        dispatch(chip, "dragend", dataTransfer);
+    };
+
+    it("moves a chip to another field of its group", async () => {
+        const { toField, ccField, onToChange, onCcChange } = await renderFields({ to: [ALICE] });
+
+        expect(chipOf(toField).getAttribute("draggable")).toBe("true");
+        drag(chipOf(toField), wrapperOf(ccField));
+
+        expect(onCcChange).toHaveBeenLastCalledWith([ALICE]);
+        expect(onToChange).toHaveBeenLastCalledWith([]);
+    });
+
+    it("drags a lifted copy following the mouse instead of the browser's image", async () => {
+        const { toField } = await renderFields({ to: [ALICE] });
+        const chip = chipOf(toField);
+        const dataTransfer = createDataTransfer();
+
+        dispatch(chip, "dragstart", dataTransfer, { clientX: 10, clientY: 10 });
+        const [image] = dataTransfer.setDragImage.mock.calls[0];
+        expect(image.childNodes).toHaveLength(0);
+        const copy = ghost()!;
+        expect(copy.textContent).toContain(ALICE);
+        expect(copy.classList.contains("c__combobox__chip--lifted")).toBe(true);
+        expect(chip.querySelector(".c__combobox__chip__clear")).not.toBeNull();
+        expect(copy.querySelector(".c__combobox__chip__clear")).toBeNull();
+        expect(chip.classList.contains("c__combobox__chip--dragging")).toBe(true);
+
+        const over = dispatch(document.body, "dragover", dataTransfer, { clientX: 40, clientY: 30 });
+        // Accepted anywhere, so a drop elsewhere is not animated back.
+        expect(over.defaultPrevented).toBe(true);
+        // Still grabbed where the drag started (jsdom lays the chip at 0, 0).
+        expect(copy.style.translate).toBe("30px 20px");
+        dispatch(chip, "dragend", dataTransfer);
+
+        expect(ghost()).toBeNull();
+        expect(chip.classList.contains("c__combobox__chip--dragging")).toBe(false);
+    });
+
+    it("removes the copy once dropped anywhere, and accepts no more drops", async () => {
+        const { toField } = await renderFields({ to: [ALICE] });
+        const dataTransfer = createDataTransfer();
+
+        dispatch(chipOf(toField), "dragstart", dataTransfer);
+        dispatch(document.body, "drop", dataTransfer);
+
+        expect(ghost()).toBeNull();
+        expect(dispatch(document.body, "dragover", dataTransfer).defaultPrevented).toBe(false);
+        dispatch(chipOf(toField), "dragend", dataTransfer);
+    });
+
+    it("moves the selected chips together to another field, in their order", async () => {
+        const BOB = "bob@example.com";
+        const CAROL = "carol@example.com";
+        const { toField, ccField, onToChange, onCcChange } = await renderFields({ to: [ALICE, BOB, CAROL] });
+        const [alice, , carol] = chipsIn(toField);
+        clickChip(carol);
+        clickChip(alice, { ctrlKey: true });
+        const dataTransfer = createDataTransfer();
+
+        dispatch(carol, "dragstart", dataTransfer);
+        expect(draggingIn(toField)).toEqual([ALICE, CAROL]);
+        expect(ghost()?.querySelector(".c__combobox__chip-ghost__count")?.textContent).toBe("2");
+        dispatch(wrapperOf(ccField), "dragover", dataTransfer);
+        dispatch(wrapperOf(ccField), "drop", dataTransfer);
+        dispatch(carol, "dragend", dataTransfer);
+
+        expect(onCcChange).toHaveBeenLastCalledWith([ALICE, CAROL]);
+        expect(onToChange).toHaveBeenLastCalledWith([BOB]);
+        expect(draggingIn(toField)).toEqual([]);
+    });
+
+    it("toggles a chip with Ctrl+click once the focused one was dragged away", async () => {
+        const BOB = "bob@example.com";
+        const { toField, ccField } = await renderFields({ to: [ALICE, BOB] });
+        const [, bob] = chipsIn(toField);
+        clickChip(bob);
+
+        drag(bob, wrapperOf(ccField));
+        clickChip(chipsIn(toField)[0], { ctrlKey: true });
+
+        expect(Array.from(toField.querySelectorAll(".c__combobox__chip--selected .c__combobox__chip__label"))
+            .map((label) => label.textContent)).toEqual([ALICE]);
+    });
+
+    it("drags a chip out of the selection alone, ending the selection", async () => {
+        const BOB = "bob@example.com";
+        const CAROL = "carol@example.com";
+        const { toField, ccField, onToChange, onCcChange } = await renderFields({ to: [ALICE, BOB, CAROL] });
+        const [alice, bob, carol] = chipsIn(toField);
+        clickChip(alice);
+        clickChip(carol, { shiftKey: true });
+        clickChip(bob, { ctrlKey: true });
+        const dataTransfer = createDataTransfer();
+
+        dispatch(bob, "dragstart", dataTransfer);
+        expect(toField.querySelectorAll(".c__combobox__chip--selected")).toHaveLength(0);
+        expect(draggingIn(toField)).toEqual([BOB]);
+        expect(ghost()?.querySelector(".c__combobox__chip-ghost__count")).toBeNull();
+        dispatch(wrapperOf(ccField), "dragover", dataTransfer);
+        dispatch(wrapperOf(ccField), "drop", dataTransfer);
+        dispatch(bob, "dragend", dataTransfer);
+
+        expect(onCcChange).toHaveBeenLastCalledWith([BOB]);
+        expect(onToChange).toHaveBeenLastCalledWith([ALICE, CAROL]);
+    });
+
+    it("does not duplicate a value the target already holds", async () => {
+        const { toField, ccField, onToChange, onCcChange } = await renderFields({ to: [ALICE], cc: [ALICE] });
+
+        drag(chipOf(toField), wrapperOf(ccField));
+
+        expect(onCcChange).toHaveBeenLastCalledWith([ALICE]);
+        expect(onToChange).toHaveBeenLastCalledWith([]);
+    });
+
+    it("refuses a chip from another group", async () => {
+        const { toField, ccField, onToChange, onCcChange } = await renderFields({ to: [ALICE], ccGroup: "other" });
+        onToChange.mockClear();
+        onCcChange.mockClear();
+
+        const dataTransfer = createDataTransfer();
+        dispatch(chipOf(toField), "dragstart", dataTransfer);
+        dispatch(wrapperOf(ccField), "dragover", dataTransfer);
+        expect(ccField.querySelector(".c__combobox__drop-caret")).toBeNull();
+        dispatch(wrapperOf(ccField), "drop", dataTransfer);
+        dispatch(chipOf(toField), "dragend", dataTransfer);
+
+        expect(onToChange).not.toHaveBeenCalled();
+        expect(onCcChange).not.toHaveBeenCalled();
+    });
+
+    it("keeps a chip no field took, even one an editor reported as moved", async () => {
+        const { toField, onToChange } = await renderFields({ to: [ALICE] });
+        onToChange.mockClear();
+
+        const dataTransfer = createDataTransfer();
+        dispatch(chipOf(toField), "dragstart", dataTransfer);
+        // An editor accepts any drag, whatever it carries.
+        dataTransfer.dropEffect = "move";
+        dispatch(chipOf(toField), "dragend", dataTransfer);
+
+        expect(onToChange).not.toHaveBeenCalled();
+        expect(toField.querySelectorAll(".c__combobox__chip")).toHaveLength(1);
+    });
+
+    it("does not start a drag from a finger", async () => {
+        const { toField } = await renderFields({ to: [ALICE] });
+        const pointerDown = new Event("pointerdown", { bubbles: true });
+        Object.defineProperty(pointerDown, "pointerType", { value: "touch" });
+        act(() => {
+            chipOf(toField).dispatchEvent(pointerDown);
+        });
+
+        const dataTransfer = createDataTransfer();
+        const start = dispatch(chipOf(toField), "dragstart", dataTransfer);
+
+        expect(start.defaultPrevented).toBe(true);
+        expect(dataTransfer.types).toEqual([]);
+    });
+
+    describe("with a finger", () => {
+        /** jsdom lays nothing out: tells what lies under the finger. */
+        let underFinger: Element | null = null;
+        beforeEach(() => {
+            Object.defineProperty(document, "elementFromPoint", {
+                configurable: true,
+                value: () => underFinger,
+            });
+        });
+        afterEach(() => {
+            underFinger = null;
+        });
+
+        const pointer = (type: "pointermove" | "pointerup" | "pointercancel", { x = 50, y = 50 } = {}) => {
+            const event = new Event(type, { bubbles: true, cancelable: true });
+            Object.defineProperties(event, {
+                pointerType: { value: "touch" },
+                clientX: { value: x },
+                clientY: { value: y },
+            });
+            act(() => {
+                document.body.dispatchEvent(event);
+            });
+        };
+        const holdChip = (chip: Element) => {
+            vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+            touch(chip, "touchstart");
+            act(() => {
+                vi.advanceTimersByTime(500);
+            });
+            vi.useRealTimers();
+        };
+
+        it("shrinks the chip while held, then lifts its copy", async () => {
+            const { toField } = await renderFields({ to: [ALICE] });
+            const chip = chipOf(toField);
+
+            vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+            touch(chip, "touchstart");
+            expect(chip.classList.contains("c__combobox__chip--pressing")).toBe(true);
+            act(() => {
+                vi.advanceTimersByTime(500);
+            });
+            vi.useRealTimers();
+
+            expect(chip.classList.contains("c__combobox__chip--pressing")).toBe(false);
+            expect(ghost()?.classList.contains("c__combobox__chip--pressing")).toBe(false);
+            expect(ghost()?.classList.contains("c__combobox__chip--lifted")).toBe(true);
+            expect(ghost()?.querySelector(".c__combobox__chip__clear")).toBeNull();
+            pointer("pointercancel");
+        });
+
+        it("lets the chip go back on a short tap", async () => {
+            const { toField } = await renderFields({ to: [ALICE] });
+            const chip = chipOf(toField);
+
+            touch(chip, "touchstart");
+            touch(chip, "touchend");
+
+            expect(chip.classList.contains("c__combobox__chip--pressing")).toBe(false);
+        });
+
+        it("drags a chip to another field after a long press", async () => {
+            const { toField, ccField, onToChange, onCcChange } = await renderFields({ to: [ALICE] });
+            underFinger = wrapperOf(ccField);
+
+            holdChip(chipOf(toField));
+            expect(ghost()).not.toBeNull();
+            expect(chipOf(toField).classList.contains("c__combobox__chip--dragging")).toBe(true);
+
+            pointer("pointermove");
+            await nextFrame();
+            expect(ccField.querySelector(".c__combobox__drop-caret")).not.toBeNull();
+            // Android sends no touchend after a long press, only a pointerup.
+            pointer("pointerup");
+
+            expect(onCcChange).toHaveBeenLastCalledWith([ALICE]);
+            expect(onToChange).toHaveBeenLastCalledWith([]);
+            expect(ghost()).toBeNull();
+        });
+
+        it("handles the moves of a frame once, at the last position", async () => {
+            const { toField, ccField } = await renderFields({ to: [ALICE] });
+            underFinger = wrapperOf(ccField);
+            holdChip(chipOf(toField));
+            const positions: number[] = [];
+            wrapperOf(ccField).addEventListener("dragover", (event) => {
+                positions.push((event as MouseEvent).clientX);
+            });
+
+            pointer("pointermove", { x: 10 });
+            pointer("pointermove", { x: 20 });
+            pointer("pointermove", { x: 30 });
+            expect(positions).toEqual([]);
+            await nextFrame();
+
+            expect(positions).toEqual([30]);
+            pointer("pointercancel");
+        });
+
+        it("drops where the finger lifts, even with no move there", async () => {
+            const { toField, ccField, onCcChange } = await renderFields({ to: [ALICE] });
+            holdChip(chipOf(toField));
+
+            underFinger = wrapperOf(ccField);
+            pointer("pointerup", { x: 90 });
+
+            expect(onCcChange).toHaveBeenLastCalledWith([ALICE]);
+        });
+
+        it("drops where the finger lifts, before the next frame", async () => {
+            const { toField, ccField, onCcChange } = await renderFields({ to: [ALICE] });
+            holdChip(chipOf(toField));
+
+            underFinger = wrapperOf(ccField);
+            pointer("pointermove", { x: 10 });
+            pointer("pointerup", { x: 10 });
+
+            expect(onCcChange).toHaveBeenLastCalledWith([ALICE]);
+        });
+
+        it("takes the other selected chips along, the copy telling how many", async () => {
+            const BOB = "bob@example.com";
+            const { toField, ccField, onToChange, onCcChange } = await renderFields({ to: [ALICE, BOB] });
+            const [alice, bob] = chipsIn(toField);
+            clickChip(alice);
+            clickChip(bob, { shiftKey: true });
+            underFinger = wrapperOf(ccField);
+
+            holdChip(bob);
+            expect(ghost()?.querySelector(".c__combobox__chip-ghost__count")?.textContent).toBe("2");
+            pointer("pointermove");
+            pointer("pointerup");
+
+            expect(onCcChange).toHaveBeenLastCalledWith([ALICE, BOB]);
+            expect(onToChange).toHaveBeenLastCalledWith([]);
+        });
+
+        it("moves nothing when the touch is cancelled", async () => {
+            const { toField, ccField, onToChange, onCcChange } = await renderFields({ to: [ALICE] });
+            underFinger = wrapperOf(ccField);
+            onToChange.mockClear();
+            onCcChange.mockClear();
+
+            holdChip(chipOf(toField));
+            pointer("pointermove");
+            pointer("pointercancel");
+
+            expect(onToChange).not.toHaveBeenCalled();
+            expect(onCcChange).not.toHaveBeenCalled();
+            expect(ccField.querySelector(".c__combobox__drop-caret")).toBeNull();
+            expect(ghost()).toBeNull();
+        });
+
+        it("does not drag on a short tap", async () => {
+            const { toField } = await renderFields({ to: [ALICE] });
+
+            touch(chipOf(toField), "touchstart");
+            touch(chipOf(toField), "touchend");
+
+            expect(ghost()).toBeNull();
+        });
+
+        it("ignores the blur Android causes while a finger holds a chip", async () => {
+            const OTHER = "other@example.com";
+            const { toField, onToChange } = await renderFields({
+                to: [ALICE],
+                toOptions: [{ label: OTHER, value: OTHER }],
+            });
+            const input = toField.querySelector<HTMLInputElement>("input:not([type=hidden])")!;
+            await act(async () => {
+                input.focus();
+            });
+            act(() => {
+                input.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true }));
+            });
+            onToChange.mockClear();
+
+            touch(chipOf(toField), "touchstart");
+            act(() => {
+                input.blur();
+            });
+
+            // The highlighted option was not picked.
+            expect(onToChange).not.toHaveBeenCalled();
+        });
+
+        it("gives the focus back once dragged, so what was typed still becomes a recipient", async () => {
+            const BOB = "bob@example.com";
+            const { toField, onToChange } = await renderFields({ to: [ALICE] });
+            const input = toField.querySelector<HTMLInputElement>("input:not([type=hidden])")!;
+            await act(async () => {
+                input.focus();
+            });
+            await typeInto(input, BOB);
+
+            longPress(chipOf(toField), { androidFocusLoss: input });
+
+            expect(document.activeElement).toBe(input);
+            expect(input.value).toBe(BOB);
+            act(() => {
+                input.blur();
+            });
+            expect(onToChange).toHaveBeenLastCalledWith([ALICE, BOB]);
+        });
+    });
+
+    describe("drop spot", () => {
+        const BOB = "bob@example.com";
+        const CAROL = "carol@example.com";
+
+        const box = (left: number, width: number) => ({
+            left, top: 0, width, height: 20, right: left + width, bottom: 20, x: left, y: 0,
+            toJSON: () => ({}),
+        }) as DOMRect;
+
+        /** jsdom lays nothing out: the chips of `field` on one line, 100px wide, every 110px. */
+        const layOutChips = (field: Element) => {
+            const row = field.querySelector(".c__combobox__value")!;
+            Object.defineProperty(row, "getBoundingClientRect", { value: () => box(0, 500) });
+            Array.from(row.querySelectorAll(".c__combobox__chip")).forEach((chip, index) => {
+                Object.defineProperty(chip, "getBoundingClientRect", { value: () => box(index * 110, 100) });
+            });
+        };
+        const caretOf = (field: Element) => field.querySelector<HTMLElement>(".c__combobox__drop-caret");
+
+        it("shows a caret where the chip would land, and drops it there", async () => {
+            const { toField, ccField, onCcChange } = await renderFields({ to: [ALICE], cc: [BOB, CAROL] });
+            layOutChips(ccField);
+            const dataTransfer = createDataTransfer();
+            dispatch(chipOf(toField), "dragstart", dataTransfer);
+
+            // Before the middle of the second chip: between the two.
+            dispatch(wrapperOf(ccField), "dragover", dataTransfer, { clientX: 150, clientY: 10 });
+            expect(caretOf(ccField)?.style.left).toBe("110px");
+            // Past the middle of the last one: after it.
+            dispatch(wrapperOf(ccField), "dragover", dataTransfer, { clientX: 180, clientY: 10 });
+            expect(caretOf(ccField)?.style.left).toBe("210px");
+
+            dispatch(wrapperOf(ccField), "dragover", dataTransfer, { clientX: 150, clientY: 10 });
+            dispatch(wrapperOf(ccField), "drop", dataTransfer, { clientX: 150, clientY: 10 });
+            dispatch(chipOf(toField), "dragend", dataTransfer);
+
+            expect(onCcChange).toHaveBeenLastCalledWith([BOB, ALICE, CAROL]);
+            expect(caretOf(ccField)).toBeNull();
+        });
+
+        const chipsOf = (field: Element) => Array.from(field.querySelectorAll(".c__combobox__chip"));
+
+        it("reorders a chip within its own field", async () => {
+            const { toField, onToChange } = await renderFields({ to: [ALICE, BOB, CAROL] });
+            layOutChips(toField);
+            const dataTransfer = createDataTransfer();
+            const alice = chipsOf(toField)[0];
+            dispatch(alice, "dragstart", dataTransfer);
+
+            // Past the middle of the last chip: after it.
+            dispatch(wrapperOf(toField), "dragover", dataTransfer, { clientX: 300, clientY: 10 });
+            expect(caretOf(toField)?.style.left).toBe("320px");
+            dispatch(wrapperOf(toField), "drop", dataTransfer, { clientX: 300, clientY: 10 });
+            dispatch(alice, "dragend", dataTransfer);
+
+            // Moved, not removed by the end of its own drag.
+            expect(onToChange).toHaveBeenLastCalledWith([BOB, CAROL, ALICE]);
+        });
+
+        it("moves nothing, and shows no caret, right next to the dragged chip", async () => {
+            const { toField, onToChange } = await renderFields({ to: [ALICE, BOB, CAROL] });
+            layOutChips(toField);
+            onToChange.mockClear();
+            const dataTransfer = createDataTransfer();
+            const bob = chipsOf(toField)[1];
+            dispatch(bob, "dragstart", dataTransfer);
+
+            // Before its own middle, then before the middle of the next one.
+            for (const clientX of [150, 230]) {
+                dispatch(wrapperOf(toField), "dragover", dataTransfer, { clientX, clientY: 10 });
+                expect(caretOf(toField)).toBeNull();
+            }
+            dispatch(wrapperOf(toField), "drop", dataTransfer, { clientX: 230, clientY: 10 });
+            dispatch(bob, "dragend", dataTransfer);
+
+            expect(onToChange).not.toHaveBeenCalled();
+        });
+
+        it("gathers the selected chips where they are dropped in their field", async () => {
+            const DAVE = "dave@example.com";
+            const { toField, onToChange } = await renderFields({ to: [ALICE, BOB, CAROL, DAVE] });
+            layOutChips(toField);
+            const [alice, , carol] = chipsOf(toField);
+            clickChip(alice);
+            clickChip(carol, { ctrlKey: true });
+            const dataTransfer = createDataTransfer();
+            dispatch(alice, "dragstart", dataTransfer);
+
+            // Past the middle of the last chip: after it.
+            dispatch(wrapperOf(toField), "dragover", dataTransfer, { clientX: 400, clientY: 10 });
+            expect(caretOf(toField)).not.toBeNull();
+            dispatch(wrapperOf(toField), "drop", dataTransfer, { clientX: 400, clientY: 10 });
+            dispatch(alice, "dragend", dataTransfer);
+
+            expect(onToChange).toHaveBeenLastCalledWith([BOB, DAVE, ALICE, CAROL]);
+        });
+
+        it("shows no caret where the selected chips would stay", async () => {
+            const DAVE = "dave@example.com";
+            const { toField, onToChange } = await renderFields({ to: [ALICE, BOB, CAROL, DAVE] });
+            layOutChips(toField);
+            onToChange.mockClear();
+            const [, bob, carol] = chipsOf(toField);
+            clickChip(bob);
+            clickChip(carol, { shiftKey: true });
+            const dataTransfer = createDataTransfer();
+            dispatch(bob, "dragstart", dataTransfer);
+
+            // Before Bob, between Bob and Carol, before Dave: all as they are.
+            for (const clientX of [100, 200, 300]) {
+                dispatch(wrapperOf(toField), "dragover", dataTransfer, { clientX, clientY: 10 });
+                expect(caretOf(toField)).toBeNull();
+            }
+            // Before Alice: moved.
+            dispatch(wrapperOf(toField), "dragover", dataTransfer, { clientX: 10, clientY: 10 });
+            expect(caretOf(toField)).not.toBeNull();
+            dispatch(wrapperOf(toField), "drop", dataTransfer, { clientX: 300, clientY: 10 });
+            dispatch(bob, "dragend", dataTransfer);
+
+            expect(onToChange).not.toHaveBeenCalled();
+        });
+
+        it("hides the caret once the chip leaves the field", async () => {
+            const { toField, ccField } = await renderFields({ to: [ALICE], cc: [BOB] });
+            layOutChips(ccField);
+            const dataTransfer = createDataTransfer();
+            dispatch(chipOf(toField), "dragstart", dataTransfer);
+
+            dispatch(wrapperOf(ccField), "dragover", dataTransfer, { clientX: 10, clientY: 10 });
+            expect(caretOf(ccField)?.style.left).toBe("0px");
+            dispatch(wrapperOf(ccField), "dragleave", dataTransfer);
+
+            expect(caretOf(ccField)).toBeNull();
+            dispatch(chipOf(toField), "dragend", dataTransfer);
+        });
+    });
+});
+
+describe("ComboBox chip selection and clipboard", () => {
     const ALICE = "alice@example.com";
     const BOB = "bob@example.com";
     const CAROL = "carol@example.com";
+    const writeText = vi.fn(() => Promise.resolve());
+
+    beforeEach(() => {
+        Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText } });
+    });
 
     const mounted: { root: Root, container: HTMLElement }[] = [];
     afterEach(() => {
@@ -614,6 +1220,8 @@ describe("ComboBox chips", () => {
                 container.remove();
             });
         });
+        Reflect.deleteProperty(navigator, "clipboard");
+        writeText.mockClear();
     });
 
     const renderChips = async (value: string[] = []) => {
@@ -634,6 +1242,7 @@ describe("ComboBox chips", () => {
                         onChange={onChange}
                         onInputChange={onInputChange}
                         valueValidator={MailHelper.isValidEmail}
+                        splitValues={MailHelper.splitAddressList}
                     />
                 </ContextMenuProvider>
                 </CunninghamProvider>
@@ -642,7 +1251,9 @@ describe("ComboBox chips", () => {
         onChange.mockClear();
         const input = container.querySelector<HTMLInputElement>("input:not([type=hidden])")!;
         const chips = () => Array.from(container.querySelectorAll<HTMLElement>(".c__combobox__chip"));
-        return { container, input, onChange, onInputChange, chips };
+        const selected = () => Array.from(container.querySelectorAll(".c__combobox__chip--selected"))
+            .map((chip) => chip.querySelector(".c__combobox__chip__label")?.textContent);
+        return { container, input, onChange, onInputChange, chips, selected };
     };
 
     const press = (target: Element | null, init: KeyboardEventInit) => {
@@ -652,11 +1263,190 @@ describe("ComboBox chips", () => {
         });
         return event;
     };
+    /** Ctrl+X, letting the clipboard answer before the chips go. */
+    const cut = async (target: Element | null) => {
+        await act(async () => {
+            target!.dispatchEvent(new KeyboardEvent("keydown", { bubbles: true, cancelable: true, key: "x", ctrlKey: true }));
+        });
+    };
     const click = (target: Element, init: MouseEventInit = {}) => {
         act(() => {
             target.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true, ...init }));
         });
     };
+    const paste = (target: Element, text: string) => {
+        const event = new Event("paste", { bubbles: true, cancelable: true });
+        Object.defineProperty(event, "clipboardData", { value: { getData: () => text } });
+        act(() => {
+            target.dispatchEvent(event);
+        });
+        return event;
+    };
+
+    it("copies the focused chip", async () => {
+        const { chips, onChange } = await renderChips([ALICE, BOB]);
+        click(chips()[0]);
+        expect(document.activeElement).toBe(chips()[0]);
+
+        press(chips()[0], { key: "c", ctrlKey: true });
+
+        expect(writeText).toHaveBeenCalledWith(ALICE);
+        expect(onChange).not.toHaveBeenCalled();
+    });
+
+    it("cuts the focused chip, back to the input", async () => {
+        const { chips, input, onChange } = await renderChips([ALICE, BOB]);
+        click(chips()[0]);
+
+        await cut(chips()[0]);
+
+        expect(writeText).toHaveBeenCalledWith(ALICE);
+        expect(onChange).toHaveBeenLastCalledWith([BOB]);
+        expect(document.activeElement).toBe(input);
+    });
+
+    it.each([
+        ["refuses them", () => writeText.mockRejectedValueOnce(new Error("Denied"))],
+        ["is missing, out of a secure context", () => Reflect.deleteProperty(navigator, "clipboard")],
+    ])("keeps the chips it cannot copy when the clipboard %s", async (_, breakClipboard) => {
+        const { chips, onChange } = await renderChips([ALICE, BOB]);
+        click(chips()[0]);
+        breakClipboard();
+
+        await cut(chips()[0]);
+
+        expect(onChange).not.toHaveBeenCalled();
+        expect(chips()).toHaveLength(2);
+    });
+
+    it("extends the selection with Shift and the arrows, and copies it in order", async () => {
+        const { chips, selected } = await renderChips([ALICE, BOB, CAROL]);
+        click(chips()[2]);
+
+        press(document.activeElement, { key: "ArrowLeft", shiftKey: true });
+        press(document.activeElement, { key: "ArrowLeft", shiftKey: true });
+        expect(selected()).toEqual([ALICE, BOB, CAROL]);
+        press(document.activeElement, { key: "ArrowRight", shiftKey: true });
+        expect(selected()).toEqual([BOB, CAROL]);
+        expect(document.activeElement).toBe(chips()[1]);
+
+        press(document.activeElement, { key: "c", ctrlKey: true });
+        expect(writeText).toHaveBeenCalledWith(`${BOB}, ${CAROL}`);
+    });
+
+    it("selects every chip from an empty input, then removes them all", async () => {
+        const { input, chips, selected, onChange } = await renderChips([ALICE, BOB, CAROL]);
+        await act(async () => {
+            input.focus();
+        });
+
+        press(input, { key: "a", ctrlKey: true });
+        expect(selected()).toEqual([ALICE, BOB, CAROL]);
+        expect(document.activeElement).toBe(chips()[2]);
+
+        press(document.activeElement, { key: "Backspace" });
+        expect(onChange).toHaveBeenLastCalledWith([]);
+        expect(document.activeElement).toBe(input);
+    });
+
+    it("leaves Ctrl+A to the text of an input holding some", async () => {
+        const { input, selected } = await renderChips([ALICE]);
+        await typeInto(input, "bob");
+
+        const event = press(input, { key: "a", ctrlKey: true });
+
+        expect(event.defaultPrevented).toBe(false);
+        expect(selected()).toEqual([]);
+    });
+
+    it("selects a range with Shift+click, and toggles a chip with Ctrl+click", async () => {
+        const { chips, selected } = await renderChips([ALICE, BOB, CAROL]);
+        click(chips()[0]);
+
+        click(chips()[2], { shiftKey: true });
+        expect(selected()).toEqual([ALICE, BOB, CAROL]);
+        click(chips()[1], { ctrlKey: true });
+        expect(selected()).toEqual([ALICE, CAROL]);
+
+        await cut(document.activeElement);
+        expect(writeText).toHaveBeenCalledWith(`${ALICE}, ${CAROL}`);
+    });
+
+    it("ends the selection with Escape, which goes no further", async () => {
+        const { input, selected } = await renderChips([ALICE, BOB]);
+        await act(async () => {
+            input.focus();
+        });
+        press(input, { key: "a", ctrlKey: true });
+        const onDocumentKeyDown = vi.fn();
+        document.addEventListener("keydown", onDocumentKeyDown);
+
+        press(document.activeElement, { key: "Escape" });
+        document.removeEventListener("keydown", onDocumentKeyDown);
+
+        expect(selected()).toEqual([]);
+        expect(onDocumentKeyDown).not.toHaveBeenCalled();
+    });
+
+    it("selects a chip alone on a plain click, and none on a click beside the chips", async () => {
+        const { container, chips, selected } = await renderChips([ALICE, BOB]);
+        click(chips()[1]);
+        expect(selected()).toEqual([BOB]);
+        expect(chips()[1].getAttribute("aria-selected")).toBe("true");
+        click(chips()[0], { shiftKey: true });
+        expect(selected()).toEqual([ALICE, BOB]);
+
+        click(chips()[0]);
+        expect(selected()).toEqual([ALICE]);
+
+        click(chips()[1], { shiftKey: true });
+        click(container.querySelector(".c__combobox__wrapper")!);
+        expect(selected()).toEqual([]);
+    });
+
+    it("turns pasted recipients into chips at once, leaving the rest to fix", async () => {
+        const { input, onChange, onInputChange } = await renderChips();
+
+        const event = paste(input, `Alice Martin <${ALICE}>, nope; ${BOB}`);
+
+        expect(event.defaultPrevented).toBe(true);
+        expect(onChange).toHaveBeenLastCalledWith([ALICE, BOB]);
+        expect(input.value).toBe("nope");
+        // The suggestions follow what is left to fix.
+        expect(onInputChange).toHaveBeenLastCalledWith("nope");
+    });
+
+    it("pastes a start of address as it is, to be typed on", async () => {
+        const { input, onChange } = await renderChips();
+
+        const event = paste(input, "ali");
+
+        expect(event.defaultPrevented).toBe(false);
+        expect(onChange).not.toHaveBeenCalled();
+    });
+
+    it("completes what the input held where the caret is", async () => {
+        const { input, onChange } = await renderChips();
+        await typeInto(input, "al@example.com");
+        input.setSelectionRange(2, 2);
+
+        paste(input, "ice");
+
+        expect(onChange).toHaveBeenLastCalledWith([ALICE]);
+        expect(input.value).toBe("");
+    });
+
+    it("pastes on a focused chip into the input", async () => {
+        const { chips, input, onChange, onInputChange } = await renderChips([ALICE]);
+        click(chips()[0]);
+
+        paste(chips()[0], `${BOB} car`);
+
+        expect(onChange).toHaveBeenLastCalledWith([ALICE, BOB]);
+        expect(input.value).toBe("car");
+        expect(onInputChange).toHaveBeenLastCalledWith("car");
+        expect(document.activeElement).toBe(input);
+    });
 
     it("makes recipients of what was typed on blur, searching what is left", async () => {
         const { input, onChange, onInputChange } = await renderChips();
@@ -678,6 +1468,7 @@ describe("ComboBox chips", () => {
         const { container, chips, input } = await renderChips([ALICE, BOB]);
 
         const grid = container.querySelector('[role="grid"]')!;
+        expect(grid.getAttribute("aria-multiselectable")).toBe("true");
         expect(document.getElementById(grid.getAttribute("aria-labelledby")!)?.textContent).toBe("To");
         expect(chips().map((chip) => chip.getAttribute("role"))).toEqual(["row", "row"]);
         expect(chips()[0].getAttribute("aria-label")).toBe(ALICE);
@@ -690,6 +1481,8 @@ describe("ComboBox chips", () => {
 
         click(chips()[1]);
         expect(chips().map((chip) => chip.tabIndex)).toEqual([-1, 0]);
+        press(document.activeElement, { key: "ArrowLeft", shiftKey: true });
+        expect(chips().map((chip) => chip.getAttribute("aria-selected"))).toEqual(["true", "true"]);
     });
 
     it("goes back to the chip before on Backspace, on to the one after on Delete", async () => {
@@ -720,16 +1513,6 @@ describe("ComboBox chips", () => {
 
         expect(document.activeElement).toBe(input);
         expect(chips().map((chip) => chip.tabIndex)).toEqual([-1, -1, -1]);
-    });
-
-    it("moves with the arrows up and down too", async () => {
-        const { chips } = await renderChips([ALICE, BOB, CAROL]);
-        click(chips()[0]);
-
-        press(document.activeElement, { key: "ArrowDown" });
-        expect(document.activeElement).toBe(chips()[1]);
-        press(document.activeElement, { key: "ArrowUp" });
-        expect(document.activeElement).toBe(chips()[0]);
     });
 
     it("reaches the last chip from the input only from the start of its text", async () => {
@@ -770,6 +1553,45 @@ describe("ComboBox chips", () => {
 
         expect(chips().map((chip) => chip.tabIndex)).toEqual([-1, -1]);
         outside.remove();
+    });
+
+    it("moves with the arrows up and down too, the selection following", async () => {
+        const { chips, selected } = await renderChips([ALICE, BOB, CAROL]);
+        click(chips()[0]);
+
+        press(document.activeElement, { key: "ArrowDown" });
+        expect(document.activeElement).toBe(chips()[1]);
+        expect(selected()).toEqual([BOB]);
+        press(document.activeElement, { key: "ArrowUp" });
+        expect(document.activeElement).toBe(chips()[0]);
+        expect(selected()).toEqual([ALICE]);
+    });
+
+    it("keeps the selection on Ctrl and the arrows, for Space to add to it", async () => {
+        const { chips, selected } = await renderChips([ALICE, BOB, CAROL]);
+        click(chips()[0]);
+
+        press(document.activeElement, { key: "ArrowRight", ctrlKey: true });
+        press(document.activeElement, { key: "ArrowRight", ctrlKey: true });
+        expect(document.activeElement).toBe(chips()[2]);
+        expect(selected()).toEqual([ALICE]);
+
+        const space = press(document.activeElement, { key: " " });
+        expect(space.defaultPrevented).toBe(true);
+        expect(selected()).toEqual([ALICE, CAROL]);
+        press(document.activeElement, { key: " " });
+        expect(selected()).toEqual([ALICE]);
+    });
+
+    it("selects from the anchor to the focused chip on Shift+Space", async () => {
+        const { chips, selected } = await renderChips([ALICE, BOB, CAROL]);
+        click(chips()[0]);
+        press(document.activeElement, { key: "ArrowRight", ctrlKey: true });
+        press(document.activeElement, { key: "ArrowRight", ctrlKey: true });
+
+        press(document.activeElement, { key: " ", shiftKey: true });
+
+        expect(selected()).toEqual([ALICE, BOB, CAROL]);
     });
 });
 
