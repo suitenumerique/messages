@@ -12,7 +12,7 @@ export type MaildomainsMailboxesListParams = {
    */
   page?: number;
   /**
-   * Filter mailboxes whose local part or contact name contains this value (case-insensitive).
+   * Filter mailboxes whose local part, address or contact name contains this value (case-insensitive). The address is only matched by a value holding an `@`.
    */
   q?: string;
 };
