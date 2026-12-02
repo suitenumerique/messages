@@ -126,6 +126,15 @@ class CalDAVTransientError(CalDAVError):
     """
 
 
+def _event_gone():
+    """Return the error for an event that is no longer at its URL.
+
+    The organizer can move or remove the event between the search and the
+    write. The task then searches for the event again.
+    """
+    return CalDAVTransientError("The event is no longer at its URL", status_code=404)
+
+
 def _no_change_reason(outcomes):
     """Return the reason why the answers of a reply change nothing.
 
@@ -955,7 +964,12 @@ class CalDAVService:  # pylint: disable=too-many-instance-attributes
         # The reply arrived, so it goes in the state also when the write
         # fails. The next reply then applies it.
         self._save_state(state_key, state)
-        self._put_resource(resource_url, body, etag)
+        try:
+            self._put_resource(resource_url, body, etag)
+        except CalDAVError as exc:
+            if exc.status_code == 404:
+                raise _event_gone() from exc
+            raise
         self._save_state(state_key, state and state.written())
         return {"applied": True, "reason": ReplyOutcome.APPLIED}
 
@@ -971,7 +985,7 @@ class CalDAVService:  # pylint: disable=too-many-instance-attributes
         """
         ics, etag = self._get_resource(resource_url)
         if ics is None:
-            return None, None, ReplyOutcome.CONCURRENT_MODIFICATION
+            raise _event_gone()
         if not etag:
             logger.warning(
                 "No etag for %s; refusing unconditional iTIP write", resource_url

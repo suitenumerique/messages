@@ -842,3 +842,24 @@ def test_get_resource_reads_utf8_without_a_charset():
 
     assert "SUMMARY:Réunion" in ics
     assert etag == '"1"'
+
+
+@pytest.mark.parametrize(
+    "put_error",
+    [
+        CalDAVError("gone", status_code=404),
+        CalDAVError("precondition failed", status_code=412),
+    ],
+)
+def test_write_tries_again_later_when_the_event_left_its_url(put_error):
+    # A PUT to the old URL gives 404, or 412 and then the GET gives 404.
+    service = CalDAVService(url="http://caldav.example/")
+    reply, _reason = parse_reply(_reply((None, "ACCEPTED", 0)), ATTENDEE)
+    with (
+        mock.patch.object(service, "_put_resource", side_effect=put_error),
+        mock.patch.object(service, "_get_resource", return_value=(None, None)),
+        pytest.raises(CalDAVTransientError),
+    ):
+        service._apply_reply_to_resource(
+            RESOURCE, ICalendar.from_ical(SERIES), '"1"', reply
+        )
