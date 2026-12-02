@@ -2217,6 +2217,7 @@ class Contact(BaseModel):
         on_delete=models.CASCADE,
         related_name="contacts",
     )
+    is_suggested = models.BooleanField("is suggested", default=True, db_default=True)
 
     class Meta:
         db_table = "messages_contact"

@@ -522,6 +522,12 @@ def _finalize_sent_message(
         mailbox=mailbox_sender,
     ).update(read_at=message.created_at)
 
+    # Writing to a hidden contact shows it is wanted again. A bulk update skips
+    # save(), and with it the `auto_now` of `updated_at`.
+    models.Contact.objects.filter(messages__message=message, is_suggested=False).update(
+        is_suggested=True, updated_at=timezone.now()
+    )
+
     message.thread.update_stats(source_message=message)
 
 
