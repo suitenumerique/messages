@@ -2388,8 +2388,10 @@ class Message(BaseModel):
     #                                   received in clear, over TLS below 1.2, or
     #                                   through an MTA that did not say (modern
     #                                   TLS, or not received over SMTP ⇒ absent)
-    #   "itip-reply": "verified" | "unverified"  inbound iTIP REPLY trust-gated
-    #                                   and dispatched (async apply may still no-op)
+    #   "itip-reply": "verified" | "unverified"  trust result of the sender of
+    #                                   an inbound iTIP REPLY that passed the
+    #                                   checks; it does not tell that a task
+    #                                   applies the reply
     # Immutable ingest-time facts (ip/helo/hostname, MAIL FROM, widget referer)
     # live in headers in the blob instead — see the ingest paths. Keep values
     # small and bounded; large/regenerated data (e.g. AI summaries) belongs in
@@ -2604,7 +2606,8 @@ class Message(BaseModel):
             # same banner: every field the UI would render is empty.
             result["unreadable"] = "true"
         if postmark.get("itip-reply"):
-            # Inbound iTIP REPLY trust-gated + dispatched (async apply may no-op).
+            # Trust result of the sender of an inbound iTIP REPLY. It does not
+            # tell that a task applies the reply.
             result["itip-reply"] = postmark["itip-reply"]
         return result
 
