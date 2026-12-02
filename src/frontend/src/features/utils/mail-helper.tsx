@@ -5,6 +5,7 @@ import z from "zod";
 import { DriveFile } from "../forms/components/message-form/drive-attachment-picker";
 import { handle } from "./errors";
 import { getBlobDownloadRetrieveUrl } from "@/features/api/gen/blob/blob";
+import { EmailAddress, Message } from "@/features/api/gen/models";
 import { getApiOrigin } from "@/features/api/utils";
 
 /**
@@ -391,6 +392,69 @@ class MailHelper {
         const parts = MailHelper.splitEmail(email.trim());
         if (!parts) return email.trim();
         return `${parts[0]}@${parts[1].toLowerCase()}`;
+    }
+
+    /**
+     * Whether two addresses designate the same mailbox: the domain compares
+     * case-insensitively, the local part on ASCII case only (see asciiLower),
+     * as mail hosts treat it in practice.
+     */
+    static isSameAddress(a: string, b: string): boolean {
+        const toKey = (email: string) => {
+            const parts = this.splitEmail(email.trim());
+            if (!parts) return this.asciiLower(email.trim());
+            return `${this.asciiLower(parts[0])}@${parts[1].toLowerCase()}`;
+        };
+        return toKey(a) === toKey(b);
+    }
+
+    /**
+     * `emails` without the addresses already listed earlier, as `isSameAddress`
+     * compares them: the first spelling met is kept.
+     */
+    static uniqueAddresses(emails: string[]): string[] {
+        return emails.filter((email, index) =>
+            emails.findIndex((other) => this.isSameAddress(other, email)) === index
+        );
+    }
+
+    /**
+     * Recipients listed once each, in the highest field naming them: To wins
+     * over Cc, which wins over Bcc.
+     */
+    static dedupeRecipients({ to = [], cc = [], bcc = [] }: { to?: string[]; cc?: string[]; bcc?: string[] }): { to: string[]; cc: string[]; bcc: string[] } {
+        const isListedIn = (emails: string[]) => (email: string) =>
+            emails.some((other) => this.isSameAddress(other, email));
+        const uniqueTo = this.uniqueAddresses(to);
+        const uniqueCc = this.uniqueAddresses(cc).filter((email) => !isListedIn(uniqueTo)(email));
+        const uniqueBcc = this.uniqueAddresses(bcc).filter((email) => !isListedIn([...uniqueTo, ...uniqueCc])(email));
+        return { to: uniqueTo, cc: uniqueCc, bcc: uniqueBcc };
+    }
+
+    /**
+     * Addresses a reply to `message` goes to: its Reply-To when it has one
+     * (RFC 5322 §3.6.2), its sender otherwise. Reply-To addresses matching
+     * `ownEmail` are left out, and the sender is the fallback when none
+     * remains: a reply sent back to ourselves is never what the user wants.
+     */
+    static getReplyAddresses(message: Pick<Message, "sender" | "reply_to">, ownEmail?: string): string[] {
+        const replyTo = message.reply_to
+            .map(({ email }) => email)
+            .filter((email) => !ownEmail || !this.isSameAddress(email, ownEmail));
+        return replyTo.length > 0 ? replyTo : [message.sender.email];
+    }
+
+    /**
+     * Reply-To addresses of `message` worth a warning before replying: those
+     * other than its sender, only when the sender could not be authenticated.
+     * An authenticated domain chose its own Reply-To (contact forms, mailing
+     * lists), whereas a forged sender paired with a Reply-To of its own is how
+     * phishing collects answers.
+     */
+    static getSuspiciousReplyToAddresses(message: Pick<Message, "sender" | "reply_to" | "stmsg_headers">): EmailAddress[] {
+        const senderAuth = message.stmsg_headers?.["sender-auth"];
+        if (senderAuth !== "none" && senderAuth !== "fail") return [];
+        return message.reply_to.filter(({ email }) => !this.isSameAddress(email, message.sender.email));
     }
 
     /** True when the local part carries a character outside ASCII. */

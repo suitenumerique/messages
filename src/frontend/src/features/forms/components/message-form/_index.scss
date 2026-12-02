@@ -9,6 +9,9 @@
     // lands in the host's padding, which is also where an overflow scroller
     // stops clipping.
     --message-form-gutter: 28px;
+    // Top padding of the form's host, which each host declares for its own:
+    // the form's banners pull up by as much to reach the top edge.
+    --message-form-gutter-top: 0px;
 }
 
 .message-form {
@@ -129,6 +132,32 @@
                 box-shadow: none !important;
             }
         }
+    }
+}
+
+// Banners stack at the top of the draft as strips running to its edges,
+// through the host's padding, their text in line with the field labels and
+// their actions below it.
+.message-form__banners {
+    display: flex;
+    flex-direction: column;
+    margin-top: calc(-1 * var(--message-form-gutter-top));
+    margin-inline: calc(-1 * var(--message-form-gutter));
+
+    // Left empty, its pull-up would lift the fields into the host's padding.
+    &:empty {
+        display: none;
+    }
+
+    .banner {
+        padding-inline: var(--message-form-gutter);
+        border-width: 0 0 1px;
+        border-radius: 0;
+    }
+
+    .banner__content {
+        flex-direction: column;
+        align-items: flex-start;
     }
 }
 

@@ -81,7 +81,7 @@
 
     .compose-window__body {
         margin-top: calc(-1 * var(--compose-header-overlap));
-        padding-top: calc(var(--compose-header-overlap) + var(--c--globals--spacings--2xs));
+        padding-top: calc(var(--compose-header-overlap) + var(--message-form-gutter-top));
     }
 }
 
@@ -135,10 +135,11 @@
     flex: 1;
     min-height: 0;
     // The body is the scroller: the whole form scrolls under the sticky
-    // footer, which carries the bottom padding itself. The sides are the
-    // message form gutter (see --message-form-gutter).
+    // footer, which carries the bottom padding itself. The top and sides
+    // are the message form gutters (see --message-form-gutter).
     overflow-y: auto;
-    padding: var(--c--globals--spacings--2xs) var(--message-form-gutter) 0;
+    --message-form-gutter-top: var(--c--globals--spacings--2xs);
+    padding: var(--message-form-gutter-top) var(--message-form-gutter) 0;
 
     &[hidden] {
         display: none;
@@ -211,9 +212,11 @@
         }
     }
 
-    // No block drag handle on touch: the sheet keeps narrow sides.
+    // No block drag handle on touch: the sheet keeps narrow sides. Set
+    // through the gutter, which the body pads with, so that what bleeds
+    // to the edges of the form bleeds by as much.
     .compose-window__body {
-        padding-inline: var(--c--globals--spacings--sm);
+        --message-form-gutter: var(--c--globals--spacings--sm);
     }
 
     // Close on the left, Send on the right: the title sits between them.

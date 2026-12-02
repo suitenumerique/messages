@@ -1149,6 +1149,104 @@ describe('MailHelper', () => {
     });
   });
 
+  describe('isSameAddress', () => {
+    it('should ignore the case of the domain and the ASCII case of the local part', () => {
+      expect(MailHelper.isSameAddress('John.Doe@Example.COM', 'john.doe@example.com')).toBe(true);
+    });
+
+    it('should ignore surrounding whitespace', () => {
+      expect(MailHelper.isSameAddress(' user@example.com ', 'user@example.com')).toBe(true);
+    });
+
+    it('should tell different addresses apart', () => {
+      expect(MailHelper.isSameAddress('ceo@example.com', 'ceo@example.org')).toBe(false);
+    });
+
+    it('should not match a Unicode look-alike in the local part', () => {
+      expect(MailHelper.isSameAddress(`nic${KELVIN_SIGN}@example.com`, 'nick@example.com')).toBe(false);
+    });
+  });
+
+  describe('uniqueAddresses', () => {
+    it('should keep the first spelling of each address, in order', () => {
+      expect(MailHelper.uniqueAddresses(['Bob@Example.com', 'alice@example.com', 'bob@example.COM']))
+        .toEqual(['Bob@Example.com', 'alice@example.com']);
+    });
+
+    it('should keep addresses that only look alike', () => {
+      expect(MailHelper.uniqueAddresses([`nic${KELVIN_SIGN}@example.com`, 'nick@example.com']))
+        .toEqual([`nic${KELVIN_SIGN}@example.com`, 'nick@example.com']);
+    });
+  });
+
+  describe('dedupeRecipients', () => {
+    it('should keep each address in the highest field naming it: To, then Cc, then Bcc', () => {
+      expect(MailHelper.dedupeRecipients({
+        to: ['alice@example.com'],
+        cc: ['Alice@Example.com', 'bob@example.com', 'carol@example.com'],
+        bcc: ['ALICE@example.com', 'Bob@example.com', 'dave@example.com'],
+      })).toEqual({
+        to: ['alice@example.com'],
+        cc: ['bob@example.com', 'carol@example.com'],
+        bcc: ['dave@example.com'],
+      });
+    });
+
+    it('should drop the duplicates within a field', () => {
+      expect(MailHelper.dedupeRecipients({ cc: ['bob@example.com', 'BOB@example.com'] }))
+        .toEqual({ to: [], cc: ['bob@example.com'], bcc: [] });
+    });
+  });
+
+  describe('reply addresses', () => {
+    const sender = { id: 'contact-id', name: 'Alice', email: 'alice@example.com' };
+    const replyTo = (...emails: string[]) => emails.map((email) => ({ name: null, email }));
+
+    describe('getReplyAddresses', () => {
+      it('should reply to the sender when there is no Reply-To', () => {
+        expect(MailHelper.getReplyAddresses({ sender, reply_to: [] })).toEqual(['alice@example.com']);
+      });
+
+      it('should reply to every Reply-To address instead of the sender', () => {
+        const message = { sender, reply_to: replyTo('support@example.org', 'help@example.net') };
+        expect(MailHelper.getReplyAddresses(message)).toEqual(['support@example.org', 'help@example.net']);
+      });
+
+      it('should leave out our own address', () => {
+        const message = { sender, reply_to: replyTo('Me@Example.com', 'support@example.org') };
+        expect(MailHelper.getReplyAddresses(message, 'me@example.com')).toEqual(['support@example.org']);
+      });
+
+      it('should fall back to the sender when the Reply-To only names us', () => {
+        const message = { sender, reply_to: replyTo('me@example.com') };
+        expect(MailHelper.getReplyAddresses(message, 'me@example.com')).toEqual(['alice@example.com']);
+      });
+    });
+
+    describe('getSuspiciousReplyToAddresses', () => {
+      const reply_to = replyTo('alice@example.com', 'alice@examp1e.com');
+      const unverified = { 'sender-auth': 'none' };
+
+      it('should trust the Reply-To of an authenticated sender', () => {
+        expect(MailHelper.getSuspiciousReplyToAddresses({ sender, reply_to, stmsg_headers: {} })).toEqual([]);
+      });
+
+      it.each(['none', 'fail'])('should flag the Reply-To addresses other than a sender whose authentication is %p', (senderAuth) => {
+        const message = { sender, reply_to, stmsg_headers: { 'sender-auth': senderAuth } };
+        expect(MailHelper.getSuspiciousReplyToAddresses(message)).toEqual([{ name: null, email: 'alice@examp1e.com' }]);
+      });
+
+      it('should return nothing when there is no Reply-To', () => {
+        expect(MailHelper.getSuspiciousReplyToAddresses({ sender, reply_to: [], stmsg_headers: unverified })).toEqual([]);
+      });
+
+      it('should not flag a Reply-To naming the sender itself', () => {
+        const message = { sender, reply_to: replyTo('Alice@EXAMPLE.com'), stmsg_headers: unverified };
+        expect(MailHelper.getSuspiciousReplyToAddresses(message)).toEqual([]);
+      });
+    });
+  });
+
   describe('hasNonAsciiLocalPart / hasNonAsciiDomain', () => {
     it('should flag an accented local part only', () => {
       expect(MailHelper.hasNonAsciiLocalPart('josé@example.com')).toBe(true);

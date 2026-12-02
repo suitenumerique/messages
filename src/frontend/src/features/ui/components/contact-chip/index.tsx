@@ -23,7 +23,7 @@ export type ContactChipDeliveryAction = {
 };
 
 type ContactChipProps = {
-    contact: Contact;
+    contact: Pick<Contact, "name" | "email">;
     status?: ContactChipDeliveryStatus | ContactChipSenderStatus;
     displayOnlyEmail?: boolean;
     displayOnlyFullName?: boolean;

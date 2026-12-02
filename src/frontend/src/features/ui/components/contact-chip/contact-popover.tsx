@@ -10,7 +10,7 @@ import MailHelper from "@/features/utils/mail-helper";
 import type { ContactChipDeliveryStatus, ContactChipDeliveryAction } from "./index";
 
 type ContactPopoverProps = PopoverProps & {
-    contact: Contact;
+    contact: Pick<Contact, "name" | "email">;
     senderUserName?: string | null;
     deliveryStatus?: ContactChipDeliveryStatus;
     deliveryActions?: ContactChipDeliveryAction[];

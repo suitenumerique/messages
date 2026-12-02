@@ -285,6 +285,7 @@ const ThreadMessageHeader = ({
                                         to={sortedTo}
                                         cc={sortedCc}
                                         bcc={sortedBcc}
+                                        replyTo={message.reply_to}
                                         getDeliveryStatus={getRecipientDeliveryStatus}
                                         getDeliveryActions={getRecipientDeliveryActions}
                                     />

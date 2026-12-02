@@ -1,19 +1,25 @@
 import { Fragment, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
-import { MessageRecipient } from "@/features/api/gen/models";
+import { EmailAddress, MessageRecipient } from "@/features/api/gen/models";
 import { ContactChip, ContactChipDeliveryStatus, ContactChipDeliveryAction } from "@/features/ui/components/contact-chip";
 import { Button } from "@gouvfr-lasuite/ui-components";
 
+// A Reply-To address is no recipient: the message was not delivered to it,
+// so it carries no delivery status.
+type RecipientEntry =
+    | { key: string; recipient: MessageRecipient }
+    | { key: string; address: EmailAddress };
+
 type RecipientGroup = {
-    key: 'to' | 'cc' | 'bcc';
+    key: 'to' | 'cc' | 'bcc' | 'reply_to';
     label: string;
-    recipients: readonly MessageRecipient[];
+    entries: readonly RecipientEntry[];
 };
 
 type RecipientLineItem = {
     group: RecipientGroup['key'];
     label: string;
-    recipient: MessageRecipient;
+    entry: RecipientEntry;
     isGroupStart: boolean;
     hasComma: boolean;
 };
@@ -22,14 +28,18 @@ type ThreadMessageRecipientsProps = {
     to: readonly MessageRecipient[];
     cc: readonly MessageRecipient[];
     bcc: readonly MessageRecipient[];
+    replyTo: readonly EmailAddress[];
     getDeliveryStatus: (recipient: MessageRecipient) => ContactChipDeliveryStatus | undefined;
     getDeliveryActions: (recipient: MessageRecipient) => ContactChipDeliveryAction[] | undefined;
 };
 
+const toEntries = (recipients: readonly MessageRecipient[]): RecipientEntry[] =>
+    recipients.map((recipient) => ({ key: recipient.id, recipient }));
+
 /**
  * Recipients of a message, Apple Mail style: a single collapsed line
  * "To: a, b Copy: c and X more" by default. Clicking "and X more" expands to
- * the full grouped list (To / Copy / BCC on separate rows).
+ * the full grouped list (To / Copy / BCC / Reply to on separate rows).
  *
  * The collapsed line cannot be laid out with CSS alone because the exact
  * overflow count must be displayed: a first render pass draws every recipient
@@ -41,6 +51,7 @@ const ThreadMessageRecipients = ({
     to,
     cc,
     bcc,
+    replyTo,
     getDeliveryStatus,
     getDeliveryActions,
 }: ThreadMessageRecipientsProps) => {
@@ -55,20 +66,32 @@ const ThreadMessageRecipients = ({
     const moreWidthRef = useRef(0);
 
     const groups = useMemo<RecipientGroup[]>(() => [
-        { key: 'to' as const, label: t('To: '), recipients: to },
-        { key: 'cc' as const, label: t('Copy: '), recipients: cc },
-        { key: 'bcc' as const, label: t('BCC: '), recipients: bcc },
-    ].filter((group) => group.recipients.length > 0), [to, cc, bcc, t]);
+        { key: 'to' as const, label: t('To: '), entries: toEntries(to) },
+        { key: 'cc' as const, label: t('Copy: '), entries: toEntries(cc) },
+        { key: 'bcc' as const, label: t('BCC: '), entries: toEntries(bcc) },
+        { key: 'reply_to' as const, label: t('Reply to: '), entries: replyTo.map((address, index) => ({ key: `${index}-${address.email}`, address })) },
+    ].filter((group) => group.entries.length > 0), [to, cc, bcc, replyTo, t]);
 
     const items = useMemo<RecipientLineItem[]>(() => groups.flatMap((group) =>
-        group.recipients.map((recipient, index) => ({
+        group.entries.map((entry, index) => ({
             group: group.key,
             label: group.label,
-            recipient,
+            entry,
             isGroupStart: index === 0,
-            hasComma: index < group.recipients.length - 1,
+            hasComma: index < group.entries.length - 1,
         }))
     ), [groups]);
+
+    const renderChip = (entry: RecipientEntry) => 'recipient' in entry ? (
+        <ContactChip
+            contact={entry.recipient.contact}
+            status={getDeliveryStatus(entry.recipient)}
+            deliveryActions={getDeliveryActions(entry.recipient)}
+            displayOnlyEmail
+        />
+    ) : (
+        <ContactChip contact={entry.address} displayOnlyEmail />
+    );
 
     const computeVisibleCount = (containerWidth: number): number => {
         const widths = itemWidthsRef.current;
@@ -137,14 +160,10 @@ const ThreadMessageRecipients = ({
                         <Fragment key={group.key}>
                             <dt>{group.label}</dt>
                             <dd className="recipient-chip-list">
-                                {group.recipients.map((recipient) => (
-                                    <ContactChip
-                                        key={`${group.key}-${recipient.id}`}
-                                        contact={recipient.contact}
-                                        status={getDeliveryStatus(recipient)}
-                                        deliveryActions={getDeliveryActions(recipient)}
-                                        displayOnlyEmail
-                                    />
+                                {group.entries.map((entry) => (
+                                    <Fragment key={`${group.key}-${entry.key}`}>
+                                        {renderChip(entry)}
+                                    </Fragment>
                                 ))}
                             </dd>
                         </Fragment>
@@ -174,19 +193,14 @@ const ThreadMessageRecipients = ({
             <div className="thread-message__recipients-line" ref={containerRef}>
                 {renderedItems.map((item, index) => (
                     <span
-                        key={`${item.group}-${item.recipient.id}`}
+                        key={`${item.group}-${item.entry.key}`}
                         ref={(element) => { itemRefs.current[index] = element; }}
                         className="thread-message__recipients-item"
                     >
                         {item.isGroupStart && (
                             <span className="thread-message__recipients-label">{item.label}</span>
                         )}
-                        <ContactChip
-                            contact={item.recipient.contact}
-                            status={getDeliveryStatus(item.recipient)}
-                            deliveryActions={getDeliveryActions(item.recipient)}
-                            displayOnlyEmail
-                        />
+                        {renderChip(item.entry)}
                         {item.hasComma && !(hiddenCount > 0 && index === renderedItems.length - 1) && (
                             <span className="thread-message__recipients-separator">,&nbsp;</span>
                         )}
