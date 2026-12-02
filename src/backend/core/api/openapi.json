@@ -8963,6 +8963,25 @@
                     "blob_id"
                 ]
             },
+            "EmailAddress": {
+                "type": "object",
+                "description": "Serialize a JMAP ``EmailAddress`` read from a message's MIME headers.",
+                "properties": {
+                    "name": {
+                        "type": "string",
+                        "readOnly": true,
+                        "nullable": true
+                    },
+                    "email": {
+                        "type": "string",
+                        "readOnly": true
+                    }
+                },
+                "required": [
+                    "email",
+                    "name"
+                ]
+            },
             "FlagEnum": {
                 "enum": [
                     "unread",
@@ -10633,6 +10652,13 @@
                         },
                         "readOnly": true
                     },
+                    "reply_to": {
+                        "type": "array",
+                        "items": {
+                            "$ref": "#/components/schemas/EmailAddress"
+                        },
+                        "readOnly": true
+                    },
                     "sent_at": {
                         "type": "string",
                         "format": "date-time",
@@ -10709,6 +10735,7 @@
                     "is_unread",
                     "mime_id",
                     "parent_id",
+                    "reply_to",
                     "sender",
                     "sender_user",
                     "sent_at",

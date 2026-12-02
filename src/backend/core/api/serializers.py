@@ -950,6 +950,21 @@ class ContactSuggestionUpdateSerializer(serializers.Serializer):
         return instance
 
 
+class EmailAddressSerializer(serializers.Serializer):
+    """Serialize a JMAP ``EmailAddress`` read from a message's MIME headers."""
+
+    name = serializers.CharField(read_only=True, allow_null=True)
+    email = serializers.CharField(read_only=True)
+
+    def create(self, validated_data):
+        """Do not allow creating instances from this serializer."""
+        raise RuntimeError(f"{self.__class__.__name__} does not support create method")
+
+    def update(self, instance, validated_data):
+        """Do not allow updating instances from this serializer."""
+        raise RuntimeError(f"{self.__class__.__name__} does not support update method")
+
+
 class BlobSerializer(serializers.ModelSerializer):
     """Serialize blobs."""
 
@@ -1391,6 +1406,7 @@ class MessageSerializer(serializers.ModelSerializer):
     to = serializers.SerializerMethodField(read_only=True)
     cc = serializers.SerializerMethodField(read_only=True)
     bcc = serializers.SerializerMethodField(read_only=True)
+    reply_to = serializers.SerializerMethodField(read_only=True)
 
     sender = ContactSerializer(read_only=True)  # Sender contact info
     sender_user = MessageSenderUserSerializer(read_only=True, allow_null=True)
@@ -1542,6 +1558,20 @@ class MessageSerializer(serializers.ModelSerializer):
 
         return []
 
+    @extend_schema_field(EmailAddressSerializer(many=True))
+    def get_reply_to(self, instance):
+        """Return the 'Reply-To' addresses, where the sender asks replies to go.
+
+        Read from the MIME rather than stored as recipients: the message was
+        never delivered to them. Drafts have no MIME and yield ``[]``.
+        """
+        addresses = instance.get_parsed_field("replyTo") or []
+        return [
+            {"name": address.get("name"), "email": address["email"]}
+            for address in addresses
+            if address.get("email")
+        ]
+
     class Meta:
         model = models.Message
         fields = [
@@ -1560,6 +1590,7 @@ class MessageSerializer(serializers.ModelSerializer):
             "to",
             "cc",
             "bcc",
+            "reply_to",
             "sent_at",
             "is_sender",
             "is_draft",

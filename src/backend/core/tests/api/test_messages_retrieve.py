@@ -96,6 +96,49 @@ class TestRetrieveMessage:
             "email": sender_user.email,
         }
 
+    def test_retrieve_message_reply_to(self, thread, mailbox_access):
+        """The Reply-To addresses are read from the MIME, in header order."""
+        message = factories.MessageFactory(
+            thread=thread,
+            raw_mime=(
+                b"From: Alice <alice@example.com>\r\n"
+                b"To: bob@example.com\r\n"
+                b'Reply-To: "Help Desk" <support@example.org>, other@example.net\r\n'
+                b"Subject: Hello\r\n"
+                b"\r\n"
+                b"Hello\r\n"
+            ),
+        )
+
+        client = APIClient()
+        client.force_authenticate(user=mailbox_access.user)
+        response = client.get(reverse("messages-detail", kwargs={"id": message.id}))
+        assert response.status_code == status.HTTP_200_OK
+        assert response.data["reply_to"] == [
+            {"name": "Help Desk", "email": "support@example.org"},
+            {"name": None, "email": "other@example.net"},
+        ]
+
+    def test_retrieve_message_without_reply_to(
+        self, message, message_url, mailbox_access
+    ):
+        """A message without a Reply-To header returns an empty list."""
+        client = APIClient()
+        client.force_authenticate(user=mailbox_access.user)
+        response = client.get(message_url)
+        assert response.status_code == status.HTTP_200_OK
+        assert response.data["reply_to"] == []
+
+    def test_retrieve_draft_reply_to(self, thread, mailbox_access):
+        """A draft has no MIME yet, hence no Reply-To."""
+        draft = factories.MessageFactory(thread=thread, is_draft=True)
+
+        client = APIClient()
+        client.force_authenticate(user=mailbox_access.user)
+        response = client.get(reverse("messages-detail", kwargs={"id": draft.id}))
+        assert response.status_code == status.HTTP_200_OK
+        assert response.data["reply_to"] == []
+
     def test_retrieve_message_eml(self, message_url_eml, message, mailbox_access):
         """Test retrieving a message EML."""
         client = APIClient()
