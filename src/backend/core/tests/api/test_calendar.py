@@ -2844,27 +2844,26 @@ class TestApplyReply:
     def test_replies_apply_in_arrival_order(
         self, caldav_channel, radicale_with_calendar
     ):
-        # Like SabreDAV's iTIP broker: no DTSTAMP bookkeeping, last reply wins.
+        # The task of the later reply runs first. The time of arrival decides,
+        # not DTSTAMP: the older reply has the newer DTSTAMP.
         calendar_url, put_event = radicale_with_calendar
         uid = "apply-reorder@example.com"
         self._seed(put_event, uid)
         service = CalDAVService.from_channel(caldav_channel)
 
-        assert (
-            service.apply_reply(
-                self._reply(uid, "ACCEPTED", dtstamp="20260102T000000Z"),
-                attendee_email=self.ATTENDEE,
-            )["applied"]
-            is True
+        later = service.apply_reply(
+            self._reply(uid, "DECLINED", dtstamp="20260101T000000Z"),
+            attendee_email=self.ATTENDEE,
+            received_at=200.0,
         )
-        assert (
-            service.apply_reply(
-                self._reply(uid, "DECLINED", dtstamp="20260101T000000Z"),
-                attendee_email=self.ATTENDEE,
-            )["applied"]
-            is True
+        older = service.apply_reply(
+            self._reply(uid, "ACCEPTED", dtstamp="20260102T000000Z"),
+            attendee_email=self.ATTENDEE,
+            received_at=100.0,
         )
 
+        assert later == {"applied": True, "reason": "applied"}
+        assert older == {"applied": False, "reason": "superseded"}
         assert self._fetch_partstat(calendar_url, uid) == "DECLINED"
 
     def test_crafted_two_attendee_payload_leaves_victim_untouched(
