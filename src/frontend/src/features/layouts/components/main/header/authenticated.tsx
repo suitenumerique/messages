@@ -14,7 +14,7 @@ import { LagaufreButton } from "@/features/ui/components/lagaufre";
 import { SurveyButton } from "@/features/ui/components/feedback-button";
 import { useMailboxContext } from "@/features/providers/mailbox";
 import { ImportRun, useMailboxesImportsList } from "@/features/api/gen";
-import { isTerminal } from "@/hooks/import-status";
+import { ImportHelper } from "@/features/utils/import-helper";
 import { CircularProgress } from "@/features/ui/components/circular-progress";
 import { useTheme } from "@/features/providers/theme";
 import { MODAL_MAILBOX_SETTINGS_ID } from "@/features/layouts/components/mailbox-settings/modal-mailbox-settings";
@@ -101,7 +101,7 @@ export const ImportIndicator = () => {
       // importer modal's invalidations wake this query up on a new run.
       refetchInterval: (query) => {
         const rows = (query.state.data?.data as ImportRun[] | undefined) ?? [];
-        return rows.some((r) => r.is_active && !isTerminal(r.status)) ? 60000 : false;
+        return rows.some((r) => r.is_active && !ImportHelper.isTerminal(r.status)) ? 60000 : false;
       },
     },
     // Background status poll: let foreground requests win the wire.
@@ -111,7 +111,7 @@ export const ImportIndicator = () => {
   const activeRuns = useMemo(
     () =>
       ((data?.data as ImportRun[] | undefined) ?? []).filter(
-        (r) => r.is_active && !isTerminal(r.status),
+        (r) => r.is_active && !ImportHelper.isTerminal(r.status),
       ),
     [data],
   );
