@@ -177,12 +177,6 @@
       );
     }
 
-    &--selected {
-      background-color: var(
-        --c--components--forms-select--item-background-color--selected
-      );
-    }
-
     &--disabled {
       color: var(--c--components--forms-select--item-color--disabled);
       cursor: default;
@@ -200,6 +194,12 @@
   width: 100%;
 }
 
+// The grid of the chips, for assistive technologies only: the chips flow
+// with the input, in the value row.
+.c__combobox__chips {
+  display: contents;
+}
+
 .c__combobox__chip {
   background-color: var(
     --c--components--forms-select--multi-pill-background-color
@@ -213,6 +213,14 @@
   max-width: 100%;
   font-size: var(--c--globals--font--sizes--sm);
   vertical-align: middle;
+
+  // The single cell of the chip's row holds its content.
+  &__cell {
+    display: flex;
+    align-items: center;
+    gap: inherit;
+    min-width: 0;
+  }
 
   &__label {
     min-width: 0;
@@ -242,6 +250,12 @@
   &--warning {
     background-color: var(--c--contextuals--background--semantic--warning--tertiary);
     color: var(--c--contextuals--content--semantic--warning--primary);
+  }
+
+  // Reached with the keyboard: a ring, drawn outward.
+  &:focus-visible {
+    outline: 2px solid var(--c--contextuals--border--semantic--brand--primary);
+    outline-offset: 2px;
   }
 
   // Tooltip anchor around a warned chip: takes the chip's place in the
