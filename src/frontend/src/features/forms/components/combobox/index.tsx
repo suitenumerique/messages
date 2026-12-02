@@ -7,9 +7,12 @@ import { Button, Option } from "@gouvfr-lasuite/ui-components";
 import { Icon } from "@/features/ui/components/icon";
 import { useTranslation } from "react-i18next";
 import { Popover } from "react-aria-components";
+import { ComboBoxOptionAction, useOptionActions } from "./use-option-actions";
 import { useValueInput } from "./use-value-input";
 import { useChipList } from "./use-chip-list";
 import { isSameOrder, unique } from "./values";
+
+export type { ComboBoxOptionAction } from "./use-option-actions";
 
 // react-aria lowers it to the room left on the side the menu opens to.
 const MENU_MAX_HEIGHT = 320;
@@ -40,6 +43,20 @@ export type ComboBoxProps =  {
      */
     getItemWarning?: (value: string) => string | undefined,
     /**
+     * Action offered on a menu option: a button for a mouse, a shortcut for
+     * the keyboard, a context menu opened by a long press for a finger (see
+     * `useOptionActions`). The focus goes back to the input once it resolves,
+     * as it may have opened a modal. Return nothing for options without
+     * action.
+     */
+    getOptionAction?: (option: Option) => ComboBoxOptionAction | undefined,
+    /**
+     * Options offered under their own title once no main option is left to
+     * offer, and picked the same way: `limit` of them at most, once the
+     * values already picked are left out.
+     */
+    fallbackSection?: { title: string, options: Option[], limit?: number },
+    /**
      * "floating" (default) animates the label above the value, like the
      * ui-kit Select. "inline" puts the label in a left column and the field
      * in a right column, on the same grid as the ui-kit inline fields.
@@ -60,7 +77,8 @@ export const ComboBox = (props: ComboBoxProps) => {
     const wrapperRef = useRef<HTMLDivElement>(null);
     // `className` is merged into the root classes below instead of being
     // spread, otherwise a caller-provided value would replace `c__combobox`.
-    const { valueTransformer, getItemWarning, className, variant = "floating", actions, ...fieldProps } = props;
+    const { valueTransformer, getItemWarning, getOptionAction, fallbackSection, className, variant = "floating", actions, ...fieldProps } = props;
+    const fallbackSectionTitleId = useId();
     const removeHintId = useId();
     const inline = variant === "inline";
     const canonical = useCallback(
@@ -111,7 +129,31 @@ export const ComboBox = (props: ComboBoxProps) => {
         () => withoutSelected(props.options).slice(0, 10),
         [props.options, withoutSelected]
     );
+    // Judged after the selected chips are left out: main options that are all
+    // picked already leave nothing to offer.
+    const fallbackOptions = useMemo(
+        () => filteredOptions.length > 0 ? [] : withoutSelected(fallbackSection?.options ?? []).slice(0, fallbackSection?.limit),
+        [filteredOptions.length, fallbackSection?.options, fallbackSection?.limit, withoutSelected]
+    );
+    // Downshift numbers the options of both sections in a single sequence.
+    const menuItems = useMemo(
+        () => [...filteredOptions, ...fallbackOptions],
+        [filteredOptions, fallbackOptions]
+    );
     const showLabelAsPlaceholder = values.length === 0 && !inputValue && !inputFocused;
+
+    // Before useCombobox, whose state reducer asks it whether to ignore a
+    // blur, also while React replays that reducer during render. `openMenu`
+    // only runs once an action is done, long after this render.
+    const optionActions = useOptionActions({
+        getOptionAction,
+        menuItems,
+        inputRef,
+        openMenu: () => openMenu(),
+    });
+    // Android takes the focus away from the input on its own long press on
+    // an option.
+    const ignoresInputBlur = () => optionActions.ignoresInputBlur();
     /** Turns an option into a chip, the input emptied for the next one. */
     const pickOption = (option: Option) => {
         // An option may carry a value the transformer would change (e.g. its
@@ -128,19 +170,33 @@ export const ComboBox = (props: ComboBoxProps) => {
         isOpen,
         highlightedIndex,
         closeMenu,
+        openMenu,
     } = useCombobox(
         {
-            items: filteredOptions,
+            items: menuItems,
             itemToString: (item) => item?.label || item?.value || '',
             // A picked option becomes a chip: downshift would otherwise write
             // its label in the input, and keep it as picked, so that picking
             // it again once its chip is removed would change nothing.
             selectedItem: null,
             inputValue,
+            stateReducer: (state, { type, changes }) => {
+                if (type === useCombobox.stateChangeTypes.InputBlur) {
+                    if (ignoresInputBlur()) return state;
+                    // Leaving the input picks no option, unlike downshift's
+                    // default: the first one is highlighted on its own. Tab
+                    // completes before the focus would leave (see onKeyDown).
+                    return { ...changes, selectedItem: state.selectedItem, inputValue: state.inputValue };
+                }
+                return changes;
+            },
             onSelectedItemChange: ({ selectedItem }) => {
                 if (selectedItem) pickOption(selectedItem);
             },
             defaultHighlightedIndex: 0,
+            onIsOpenChange: ({ isOpen }) => {
+                if (!isOpen) optionActions.stopBrowsing();
+            },
             // Typing goes through onChange, a picked option through
             // onSelectedItemChange: only Escape on a closed menu is left,
             // which clears the input.
@@ -153,36 +209,60 @@ export const ComboBox = (props: ComboBoxProps) => {
         ref: inputRef,
         size: 4,
         onBlurCapture: () => {
-            commitValues(inputValue);
-        },
-        onFocus: () => {
-            setInputFocused(true);
-            chipList.deactivate();
-        },
-        onBlur: () => {
-            setInputFocused(false);
+            if (!ignoresInputBlur()) commitValues(inputValue);
         },
         onChange: (e) => {
             // Synchronously update the input value
             // This is important to avoid cursor jumping to the end of the input
             // https://dev.to/kwirke/solving-caret-jumping-in-react-inputs-36ic
             changeInputValue((e.target as HTMLInputElement).value);
+            optionActions.stopBrowsing();
         },
         onKeyDown: (e) => {
+            // The focus stays in the input, out of reach of the
+            // action buttons: the action of the option reached with
+            // the arrows gets a shortcut, announced on the option.
+            optionActions.handleKeyDown(e, { isMenuOpen: isOpen, highlightedIndex });
             chipList.handleInputKeyDown(e);
             if (e.key === 'Tab') {
-                if (inputValue.length > 0) {
-                    const created = commitValues(inputValue);
-                    if (created) {
-                        e.preventDefault();
-                        e.stopPropagation();
-                    }
+                // What is typed becomes chips, else the suggestion completes
+                // it: the focus stays to type the next one. With nothing to
+                // complete, Tab moves on.
+                const highlighted = isOpen ? menuItems[highlightedIndex] : undefined;
+                const completes = !e.shiftKey && highlighted !== undefined
+                    // Not the option highlighted on its own over an empty input.
+                    && (inputValue.length > 0 || optionActions.isBrowsing());
+                if (inputValue.length > 0 && commitValues(inputValue)) {
+                    e.preventDefault();
+                    e.stopPropagation();
+                } else if (completes) {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    pickOption(highlighted);
+                    closeMenu();
                 }
             }
         },
     });
 
     const labelProps = getLabelProps();
+    const renderMenuItem = (item: Option, index: number) => {
+        const { itemProps: actionItemProps, button: actionButton } = optionActions.getOptionActionProps(item, index);
+        return (
+            <li
+                className={clsx("c__combobox__menu__item", {
+                    "c__combobox__menu__item--highlight": highlightedIndex === index,
+                })}
+                key={item.value}
+                {...getItemProps({item, index})}
+                data-option-index={index}
+                {...actionItemProps}
+            >
+                {item.render?.() || <span>{item.label}</span>}
+                {actionButton}
+            </li>
+        );
+    };
     const valueRow = (
         <div className="c__combobox__value">
             {values.map((value) => (
@@ -237,6 +317,26 @@ export const ComboBox = (props: ComboBoxProps) => {
     useEffect(() => {
         if (!isSameOrder(values, receivedValues)) props.onChange?.(values);
     }, [values, receivedValues]);
+
+    // Native listeners, as React drops the focus events fired during a commit:
+    // react-modal gives the focus back to the input while unmounting, so a
+    // React onFocus would never tell the menu it may open again.
+    const { deactivate: deactivateChips } = chipList;
+    useEffect(() => {
+        const input = inputRef.current;
+        if (!input) return;
+        const handleFocus = () => {
+            setInputFocused(true);
+            deactivateChips();
+        };
+        const handleBlur = () => setInputFocused(false);
+        input.addEventListener("focus", handleFocus);
+        input.addEventListener("blur", handleBlur);
+        return () => {
+            input.removeEventListener("focus", handleFocus);
+            input.removeEventListener("blur", handleBlur);
+        };
+    }, [deactivateChips]);
 
     useEffect(() => {
         if (props.autoFocus) inputRef.current?.focus();
@@ -301,24 +401,28 @@ export const ComboBox = (props: ComboBoxProps) => {
                 <Popover
                     className="c__combobox__popover"
                     triggerRef={wrapperRef}
-                    isOpen={isOpen && inputFocused && filteredOptions.length > 0}
+                    isOpen={isOpen && (inputFocused || optionActions.keepsMenuDisplayed) && menuItems.length > 0}
                     onOpenChange={(open) => { if (!open) closeMenu(); }}
                     isNonModal
                     placement="bottom start"
                     maxHeight={MENU_MAX_HEIGHT}
                 >
-                    <ul className="c__combobox__menu" {...getMenuProps({}, { suppressRefError: true })}>
-                        {filteredOptions.map((item, index) => (
-                            <li
-                                className={clsx("c__combobox__menu__item", {
-                                    "c__combobox__menu__item--highlight": highlightedIndex === index,
-                                })}
-                                key={item.value}
-                                {...getItemProps({item, index})}
-                            >
-                                {item.render?.() || <span>{item.label}</span>}
+                    <ul
+                        className="c__combobox__menu"
+                        {...getMenuProps(optionActions.menuTouchHandlers, { suppressRefError: true })}
+                    >
+                        {filteredOptions.map((item, index) => renderMenuItem(item, index))}
+                        {fallbackSection && fallbackOptions.length > 0 && (
+                            // Pressing the title must not move the focus out of the input.
+                            <li role="presentation" className="c__combobox__menu__section" onMouseDown={(e) => e.preventDefault()}>
+                                <span id={fallbackSectionTitleId} className="c__combobox__menu__section__title">
+                                    {fallbackSection.title}
+                                </span>
+                                <ul role="group" aria-labelledby={fallbackSectionTitleId} className="c__combobox__menu__section__options">
+                                    {fallbackOptions.map((item, index) => renderMenuItem(item, filteredOptions.length + index))}
+                                </ul>
                             </li>
-                        ))}
+                        )}
                     </ul>
                 </Popover>
             </div>

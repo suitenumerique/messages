@@ -600,7 +600,7 @@
             },
             "patch": {
                 "operationId": "contacts_partial_update",
-                "description": "Hide a contact from the recipient suggestions of a mailbox, or show it\nagain. Requires an editor role or above on that mailbox.\n\nThe mailbox is the one owning the contact, or the one given by\n``mailbox_id``, which also lists the addresses of its domain. These are\ncontacts of other mailboxes, so the mailbox gets a contact of its own\nfor the address it hides.\n\nHiding stands for every user of the mailbox, and a contact cannot be\ndeleted instead as the messages it sent or received reference it. It\nis suggested again once a message is sent to it.",
+                "description": "Hide a contact from the recipient suggestions of a mailbox, or show it\nagain. Requires an editor role or above on that mailbox (see\n``IsAllowedToChangeContactSuggestion``).\n\nThe mailbox is the one owning the contact, or the one given by\n``mailbox_id``, which also lists the addresses of its domain. These are\ncontacts of other mailboxes, so the mailbox gets a contact of its own\nfor the address it hides.\n\nHiding stands for every user of the mailbox, and a contact cannot be\ndeleted instead as the messages it sent or received reference it. It\nis suggested again once a message is sent to it.",
                 "parameters": [
                     {
                         "in": "path",
