@@ -912,9 +912,7 @@ class CalDAVService:  # pylint: disable=too-many-instance-attributes
             stored, etag, reason = self._read_again(resource_url, reply)
             if reason:
                 return {"applied": False, "reason": reason}
-        saved = ReplyState.from_cache(
-            cache.get(reply_order_key(resource_url, reply.attendee))
-        )
+        saved = ReplyState.from_cache(cache.get(self._reply_order_key(reply)))
         try:
             return self._write_reply(resource_url, stored, etag, reply, saved)
         except CalDAVError as exc:
@@ -940,7 +938,7 @@ class CalDAVService:  # pylint: disable=too-many-instance-attributes
         ``saved`` is the state of the earlier replies. Raises CalDAVError when
         the write fails.
         """
-        state_key = reply_order_key(resource_url, reply.attendee)
+        state_key = self._reply_order_key(reply)
         original = answers_by_key(stored, reply)
         state, outcomes = ReplyOrder(stored, reply).apply(saved)
         # A shared mailbox gets one apply task per user, and a relay can
@@ -960,6 +958,9 @@ class CalDAVService:  # pylint: disable=too-many-instance-attributes
         self._put_resource(resource_url, body, etag)
         self._save_state(state_key, state and state.written())
         return {"applied": True, "reason": ReplyOutcome.APPLIED}
+
+    def _reply_order_key(self, reply):
+        return reply_order_key(self.url, reply.organizer, reply.uid, reply.attendee)
 
     def _read_again(self, resource_url, reply):
         """Read the event of the reply again, with its ETag.

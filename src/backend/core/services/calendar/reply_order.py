@@ -44,12 +44,22 @@ def reply_order_ttl():
     return django_settings.MESSAGES_INBOUND_DEFERRAL_MAX_AGE + REPLY_RETRY_TIME
 
 
-def reply_order_key(resource_url, attendee):
+def reply_order_key(server_url, organizer, uid, attendee):
     """Return the cache key of the state of the reply order.
 
-    There is one key for each attendee of each stored event.
+    There is one key for each attendee of each event of an organizer on a
+    CalDAV server. The URL of the event is not part of the key. The event can
+    move to another URL, and each user of a shared mailbox reads it at a URL
+    of their own.
+
+    Separate copies of an event with the same organizer and UID on the same
+    server share one state. The server gives no identity of a calendar that
+    is the same for all its users, so the key cannot tell the copies apart.
+    The service does not apply replies to more than one of these copies
+    consistently.
     """
-    digest = hashlib.sha256(f"{resource_url}\n{attendee}".encode()).hexdigest()
+    key = f"{server_url}\n{organizer}\n{uid}\n{attendee}"
+    digest = hashlib.sha256(key.encode()).hexdigest()
     return f"calendar_reply_order:{digest}"
 
 

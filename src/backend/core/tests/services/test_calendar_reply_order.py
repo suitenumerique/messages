@@ -24,14 +24,17 @@ from core.tests.services.test_calendar_reply import (
     _reply,
 )
 
+SERVER = "http://caldav.example/"
+UID = "series@example.com"
 
-def _apply_to_resource(ics, stored, received_at=None, put=None):
+
+def _apply_to_resource(ics, stored, received_at=None, put=None, resource=RESOURCE):
     """Apply a REPLY to a stored resource. Return the result and the PUT mock."""
-    service = CalDAVService(url="http://caldav.example/")
+    service = CalDAVService(url=SERVER)
     reply, _reason = parse_reply(ics, ATTENDEE)
     reply = replace(reply, received_at=received_at)
     with mock.patch.object(service, "_put_resource", side_effect=put) as put_mock:
-        result = service._apply_reply_to_resource(RESOURCE, stored, '"1"', reply)
+        result = service._apply_reply_to_resource(resource, stored, '"1"', reply)
     return result, put_mock
 
 
@@ -144,7 +147,7 @@ def test_state_keeps_the_newest_replies():
             _reply((None, "DECLINED", 0)), stored, received_at=50.0
         )
 
-    state = cache.get(reply_order_key(RESOURCE, ATTENDEE))
+    state = cache.get(reply_order_key(SERVER, "", UID, ATTENDEE))
     assert [old["at"] for old in state["replies"]] == [200.0, 300.0]
     assert state["floor"] == 100.0
     assert result == {"applied": False, "reason": "superseded"}
@@ -166,7 +169,7 @@ def test_state_limits_the_answers_of_its_replies():
             received_at=200.0,
         )
 
-    state = cache.get(reply_order_key(RESOURCE, ATTENDEE))
+    state = cache.get(reply_order_key(SERVER, "", UID, ATTENDEE))
     assert [old["at"] for old in state["replies"]] == [200.0]
     assert state["floor"] == 100.0
     assert [_partstat(event) for event in stored.walk("VEVENT")] == [
@@ -302,14 +305,49 @@ def test_state_covers_the_inbound_deferral(settings):
             _reply((None, "ACCEPTED", 0)), stored, received_at=100.0 + deferral
         )
 
-    state = cache.get(reply_order_key(RESOURCE, ATTENDEE))
+    state = cache.get(reply_order_key(SERVER, "", UID, ATTENDEE))
     assert [old["at"] for old in state["replies"]] == [100.0, 100.0 + deferral]
     assert cache_set.call_args.args[2] > deferral
 
 
 @pytest.mark.usefixtures("reply_order")
+def test_another_event_at_the_same_url_has_its_own_state():
+    _apply_to_resource(
+        _reply((None, "DECLINED", 0)), ICalendar.from_ical(SERIES), received_at=200.0
+    )
+    other = SERIES.replace(UID, "other@example.com")
+
+    result, _put = _apply_to_resource(
+        _reply((None, "ACCEPTED", 0), uid="other@example.com"),
+        ICalendar.from_ical(other),
+        received_at=100.0,
+    )
+
+    assert result == {"applied": True, "reason": "applied"}
+    assert cache.get(reply_order_key(SERVER, "", "other@example.com", ATTENDEE))
+
+
+@pytest.mark.usefixtures("reply_order")
+def test_event_at_another_url_keeps_its_state():
+    # The event moves, or another user of a shared mailbox reads it at a URL
+    # of their own.
+    stored = ICalendar.from_ical(SERIES)
+    _apply_to_resource(_reply((None, "DECLINED", 0)), stored, received_at=200.0)
+
+    result, _put = _apply_to_resource(
+        _reply((None, "ACCEPTED", 0)),
+        stored,
+        received_at=100.0,
+        resource="http://caldav.example/calendars/other-user/cal/series.ics",
+    )
+
+    assert result == {"applied": False, "reason": "superseded"}
+    assert _partstat(stored.walk("VEVENT")[0]) == "DECLINED"
+
+
+@pytest.mark.usefixtures("reply_order")
 def test_arrival_times_of_an_older_version_are_ignored():
-    cache.set(reply_order_key(RESOURCE, ATTENDEE), {None: 200.0}, 60)
+    cache.set(reply_order_key(SERVER, "", UID, ATTENDEE), {None: 200.0}, 60)
     stored = ICalendar.from_ical(SERIES)
 
     result, _put = _apply_to_resource(
@@ -332,7 +370,7 @@ def test_same_reply_twice_is_kept_once():
     assert first == {"applied": True, "reason": "applied"}
     assert again == {"applied": False, "reason": "unchanged"}
     assert put.call_count == 0
-    state = cache.get(reply_order_key(RESOURCE, ATTENDEE))
+    state = cache.get(reply_order_key(SERVER, "", UID, ATTENDEE))
     assert state["replies"] == (
         {
             "at": 100.0,
