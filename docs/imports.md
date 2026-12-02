@@ -5,8 +5,9 @@ file, or directly from an **IMAP** account. Imports can be large and long, so
 they are designed to survive worker restarts, deploys and crashes and to resume
 where they left off — without ever creating duplicate messages.
 
-Gated behind `FEATURE_IMPORT_MESSAGES` (grants the `CAN_IMPORT_MESSAGES`
-mailbox ability). Tuning env vars live in [env.md](env.md#message-import).
+Gated behind `FEATURE_IMPORT_MESSAGES`: it grants the `CAN_IMPORT_MESSAGES`
+mailbox ability, and every import endpoint refuses calls while it is off.
+Tuning env vars live in [env.md](env.md#message-import).
 
 ## Model: an import is a channel
 
