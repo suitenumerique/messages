@@ -114,10 +114,29 @@ export const ComboBox = (props: ComboBoxProps) => {
      * twice.
      */
     const values = useMemo(() => unique(receivedValues.map(canonical)), [receivedValues, canonical]);
-    /** Replaces the chips. */
-    const changeValues = (next: string[]) => {
+    // What a change of the chips adds and removes, told to assistive
+    // technologies: the focus may stay in the input meanwhile (Tab, paste).
+    const [announcement, setAnnouncement] = useState("");
+    // A live region only tells a change of its text: the same message twice
+    // in a row gets a trailing space every other time.
+    const announcedTwiceRef = useRef(false);
+    const announceChange = (previous: string[], next: string[]) => {
+        const added = next.filter((value) => !previous.includes(value));
+        const removed = previous.filter((value) => !next.includes(value));
+        const messages: string[] = [];
+        if (added.length === 1) messages.push(t("{{value}} added", { value: added[0] }));
+        else if (added.length > 1) messages.push(t("{{count}} items added", { count: added.length }));
+        if (removed.length === 1) messages.push(t("{{value}} removed", { value: removed[0] }));
+        else if (removed.length > 1) messages.push(t("{{count}} items removed", { count: removed.length }));
+        if (messages.length === 0) return;
+        announcedTwiceRef.current = !announcedTwiceRef.current;
+        setAnnouncement(messages.join(" ") + (announcedTwiceRef.current ? " " : ""));
+    };
+    /** Replaces the chips. `silent` when another field tells the change instead. */
+    const changeValues = (next: string[], { silent = false }: { silent?: boolean } = {}) => {
         if (props.value === undefined) setUncontrolledValues(next);
         props.onChange?.(next);
+        if (!silent) announceChange(values, next);
     };
     /** Adds chips after the others, a value already there staying where it is. */
     const addValues = (added: string[]) => changeValues(unique([...values, ...added.map(canonical)]));
@@ -233,9 +252,15 @@ export const ComboBox = (props: ComboBoxProps) => {
             },
         }
     );
+    // Downshift keeps the menu open, its first option highlighted, while
+    // nothing is offered: shown then only when it has options, and told so
+    // to assistive technologies, pointed to no missing option.
+    const isMenuShown = isOpen && (inputFocused || optionActions.keepsMenuDisplayed) && menuItems.length > 0;
     const inputProps = getInputProps({
         ref: inputRef,
         size: 4,
+        "aria-expanded": isMenuShown,
+        ...(!isMenuShown && { "aria-activedescendant": "" }),
         onBlurCapture: () => {
             if (!ignoresInputBlur()) commitValues(inputValue);
             else chipDrag.handleInputBlurByTouch();
@@ -464,7 +489,7 @@ export const ComboBox = (props: ComboBoxProps) => {
                 <Popover
                     className="c__combobox__popover"
                     triggerRef={wrapperRef}
-                    isOpen={isOpen && (inputFocused || optionActions.keepsMenuDisplayed) && menuItems.length > 0}
+                    isOpen={isMenuShown}
                     onOpenChange={(open) => { if (!open) closeMenu(); }}
                     isNonModal
                     placement="bottom start"
@@ -489,6 +514,8 @@ export const ComboBox = (props: ComboBoxProps) => {
                     </ul>
                 </Popover>
             </div>
+            {/* Always rendered: a live region only tells a change of its content. */}
+            <span role="status" aria-live="polite" className="c__offscreen">{announcement}</span>
         </Field>
     )
 }
