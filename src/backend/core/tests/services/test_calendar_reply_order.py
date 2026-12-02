@@ -296,6 +296,36 @@ def test_reply_of_a_failed_write_stays_after_a_change_by_the_organizer():
 
 
 @pytest.mark.usefixtures("reply_order")
+def test_reply_of_a_failed_write_stays_after_a_superseded_reply():
+    server = [SERIES]
+
+    def apply(ics, received_at, put=None):
+        def store(_url, body, _etag=None):
+            server[0] = body
+
+        stored = ICalendar.from_ical(server[0])
+        return _apply_to_resource(
+            ics, stored, received_at=received_at, put=put or store
+        )
+
+    apply(_reply((None, "ACCEPTED", 0)), 100.0)
+    # The organizer asks the attendee to answer again.
+    stored = ICalendar.from_ical(server[0])
+    stored.walk("VEVENT")[0]["ATTENDEE"][0].params["PARTSTAT"] = "NEEDS-ACTION"
+    server[0] = stored.to_ical().decode()
+    failure = CalDAVTransientError("unavailable", status_code=503)
+    with pytest.raises(CalDAVTransientError):
+        apply(_reply((None, "DECLINED", 0)), 300.0, put=mock.Mock(side_effect=failure))
+    # A reply older than the change of the organizer arrives.
+    apply(_reply((None, "TENTATIVE", 0)), 50.0)
+    # The task retries the reply of the failed write.
+    apply(_reply((None, "DECLINED", 0)), 300.0)
+
+    series, _moved = ICalendar.from_ical(server[0]).walk("VEVENT")
+    assert _partstat(series) == "DECLINED"
+
+
+@pytest.mark.usefixtures("reply_order")
 def test_state_covers_the_inbound_deferral(settings):
     stored = ICalendar.from_ical(SERIES)
     deferral = settings.MESSAGES_INBOUND_DEFERRAL_MAX_AGE

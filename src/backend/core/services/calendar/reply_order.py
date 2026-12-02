@@ -151,6 +151,8 @@ class ReplyOrder:
             self._fold_stored(state, state.replies)
             return state, [ReplyOutcome.UNCHANGED] * len(self.reply.answers)
         if state.floor is not None and received_at <= state.floor:
+            # A reply that is not written can still wait for its answers.
+            self._fold_stored(state, state.replies)
             return state, superseded
         replies = tuple(sorted([*state.replies, entry], key=lambda old: old.at))
         state = self._prune(replace(state, replies=replies))
