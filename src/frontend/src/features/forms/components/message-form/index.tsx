@@ -2,7 +2,7 @@ import { IconType, Spinner } from "@gouvfr-lasuite/ui-components";
 import { Button, useModals } from "@gouvfr-lasuite/ui-components";
 import { Tooltip } from "@/features/ui/components/tooltip";
 import { clsx } from "clsx";
-import { useEffect, useMemo, useState, useRef, forwardRef, useImperativeHandle } from "react";
+import { useCallback, useEffect, useMemo, useState, useRef, forwardRef, useImperativeHandle } from "react";
 import { FormProvider, useForm, useWatch } from "react-hook-form";
 import { useTranslation } from "react-i18next";
 import z from "zod";
@@ -34,6 +34,7 @@ import { DriveAttachmentPicker, DriveFile } from "./drive-attachment-picker";
 import { useAttachments } from "@/features/forms/hooks/use-attachments";
 import { MessageComposerHelper } from "@/features/utils/composer-helper";
 import { Icon } from "@/features/ui/components/icon";
+import { Banner } from "@/features/ui/components/banner";
 import { AttachFile, Send, Trash, Warning } from "@gouvfr-lasuite/ui-components/icons";
 
 export type MessageFormMode = "new" | "reply" | "reply_all" | "forward";
@@ -167,6 +168,7 @@ export const MessageForm = forwardRef<MessageFormHandle, MessageFormProps>(({
       selectedMailbox,
       selectedThread,
       mailboxes,
+      messages,
       removeMessages,
       patchMessages,
       invalidateMailbox,
@@ -254,22 +256,24 @@ export const MessageForm = forwardRef<MessageFormHandle, MessageFormProps>(({
         }));
     }
 
+    const isReplySender = useCallback(
+        (email: string) => !!replySenderEmail && MailHelper.isSameAddress(email, replySenderEmail),
+        [replySenderEmail]
+    );
+
     const toRecipients = useMemo(() => {
         if (draft) return draft.to.map(({ contact }) => contact.email);
         if (!mode.startsWith("reply") || !parentMessage) return [];
 
         if (mode === "reply_all") {
-            return [...new Set([
-                { contact: { email: parentMessage.sender.email } },
-                ...parentMessage.to
-            ]
-                .filter(({ contact }) => contact.email !== replySenderEmail)
-                .map(({ contact }) => contact.email)
-            )]
+            return MailHelper.uniqueAddresses([
+                ...MailHelper.getReplyAddresses(parentMessage, replySenderEmail),
+                ...parentMessage.to.map(({ contact }) => contact.email)
+            ].filter((email) => !isReplySender(email)));
         }
         // If the sender is replying to himself, we can consider that it prefers
         // to reply to the message recipient.
-        if (parentMessage.sender.email === replySenderEmail) {
+        if (isReplySender(parentMessage.sender.email)) {
             if (parentMessage.to.length > 0) {
                 return parentMessage.to.map(({ contact }) => contact.email);
             }
@@ -280,18 +284,23 @@ export const MessageForm = forwardRef<MessageFormHandle, MessageFormProps>(({
                 return parentMessage.bcc.map(({ contact }) => contact.email);
             }
         }
-        return [parentMessage.sender.email];
-    }, [parentMessage, mode, replySenderEmail]);
+        return MailHelper.getReplyAddresses(parentMessage, replySenderEmail);
+    }, [parentMessage, mode, draft, replySenderEmail, isReplySender]);
 
     const ccRecipients = useMemo(() => {
         if (draft) return draft.cc.map(({ contact }) => contact.email);
         if (mode === "reply_all" && parentMessage) {
-            return parentMessage.cc
-                .filter(({ contact }) => contact.email !== replySenderEmail)
-                .map(({ contact }) => contact.email);
+            // A mailing list often stands both in the Reply-To, hence in To,
+            // and in the Cc.
+            return MailHelper.dedupeRecipients({
+                to: toRecipients,
+                cc: parentMessage.cc
+                    .map(({ contact }) => contact.email)
+                    .filter((email) => !isReplySender(email)),
+            }).cc;
         }
         return [];
-    }, [parentMessage, mode, draft, replySenderEmail]);
+    }, [parentMessage, mode, draft, isReplySender, toRecipients]);
 
     const [showCCField, setShowCCField] = useState(ccRecipients.length > 0);
     const [showBCCField, setShowBCCField] = useState((draftMessage?.bcc?.length ?? 0) > 0);
@@ -467,6 +476,46 @@ export const MessageForm = forwardRef<MessageFormHandle, MessageFormProps>(({
             ? errors.map((error, index) => t(error!.message as string, { email: recipients[index] }))
             : [];
         return [...errorItems, ...getRecipientWarnings(recipients)];
+    };
+
+    // The message being answered. An inline draft of the thread view comes
+    // without it, so it is looked up among the messages of the thread.
+    const repliedMessage = useMemo(() => {
+        if (mode === "forward") return undefined;
+        if (parentMessage) return parentMessage;
+        if (!draft?.parent_id) return undefined;
+        return messages?.find((message) => message.id === draft.parent_id);
+    }, [mode, parentMessage, draft?.parent_id, messages]);
+    // Only an unverified sender gets a warning: replying to the Reply-To an
+    // authenticated domain chose is the daily case of contact forms and
+    // mailing lists, and a warning on each of them would soon go unread.
+    const suspiciousReplyToAddresses = useMemo(
+        () => repliedMessage ? MailHelper.getSuspiciousReplyToAddresses(repliedMessage).map(({ email }) => email) : [],
+        [repliedMessage]
+    );
+    const isSuspiciousReplyToAddress = (email: string) =>
+        suspiciousReplyToAddresses.some((address) => MailHelper.isSameAddress(address, email));
+    const suspiciousReplyToRecipients = MailHelper.uniqueAddresses(allRecipients.filter(isSuspiciousReplyToAddress));
+    const showReplyToWarning = suspiciousReplyToRecipients.length > 0;
+    // Also marks the chip, so the address the banner warns about stands out
+    // among the recipients.
+    const getRecipientChipWarning = (email: string): string | undefined => {
+        if (isSuspiciousReplyToAddress(email)) return t("Reply address requested by the message, not the sender's.");
+        return getRecipientWarning(email);
+    };
+    const replyToSenderInstead = () => {
+        if (!repliedMessage) return;
+        const senderEmail = repliedMessage.sender.email;
+        (["to", "cc", "bcc"] as const).forEach((name) => {
+            const recipients = form.getValues(name) ?? [];
+            const kept = recipients.filter((email) => !isSuspiciousReplyToAddress(email));
+            if (kept.length !== recipients.length) form.setValue(name, kept, { shouldDirty: true });
+        });
+        const { to, cc = [], bcc = [] } = form.getValues();
+        if (![...to, ...cc, ...bcc].some((email) => MailHelper.isSameAddress(email, senderEmail))) {
+            form.setValue("to", [senderEmail, ...to], { shouldDirty: true });
+        }
+        void saveDraftRef.current();
     };
 
     // Everything the user should reconsider before the message leaves,
@@ -1197,6 +1246,26 @@ export const MessageForm = forwardRef<MessageFormHandle, MessageFormProps>(({
                         <input {...formDropzone.getInputProps()} aria-hidden={true} />
                     </>
                 )}
+                {showReplyToWarning && (
+                    <div className="message-form__banners">
+                        <Banner
+                            type="warning"
+                            compact
+                            actions={canWriteMessages ? [{
+                                label: t("Reply to the sender instead"),
+                                // Inside the form: the default "submit" type would send the message.
+                                type: "button",
+                                onClick: replyToSenderInstead,
+                            }] : undefined}
+                        >
+                            <p>
+                                {t("The sender could not be verified and gave another address for replies. Make sure you trust this address before sending.", {
+                                    count: suspiciousReplyToRecipients.length,
+                                })}
+                            </p>
+                        </Banner>
+                    </div>
+                )}
                 <div className={clsx("form-field-row", { 'form-field-row--hidden': hideFromField })}>
                     <RhfSelect
                         name="from"
@@ -1231,7 +1300,7 @@ export const MessageForm = forwardRef<MessageFormHandle, MessageFormProps>(({
                         textItems={[...getRecipientLimitItems(currentToRecipients), ...getRecipientTextItems("to", currentToRecipients)]}
                         state={getRecipientLimitState(currentToRecipients)}
                         warning={getRecipientWarnings(currentToRecipients).length > 0}
-                        getItemWarning={getRecipientWarning}
+                        getItemWarning={getRecipientChipWarning}
                         disabled={!canWriteMessages}
                         actions={
                             <div className="form-field-options">
@@ -1256,7 +1325,7 @@ export const MessageForm = forwardRef<MessageFormHandle, MessageFormProps>(({
                             textItems={[...getRecipientLimitItems(currentCcRecipients), ...getRecipientTextItems("cc", currentCcRecipients)]}
                             state={getRecipientLimitState(currentCcRecipients)}
                             warning={getRecipientWarnings(currentCcRecipients).length > 0}
-                            getItemWarning={getRecipientWarning}
+                            getItemWarning={getRecipientChipWarning}
                             disabled={!canWriteMessages}
                             fullWidth
                             clearable
@@ -1276,7 +1345,7 @@ export const MessageForm = forwardRef<MessageFormHandle, MessageFormProps>(({
                             textItems={[...getRecipientLimitItems(currentBccRecipients), ...getRecipientTextItems("bcc", currentBccRecipients)]}
                             state={getRecipientLimitState(currentBccRecipients)}
                             warning={getRecipientWarnings(currentBccRecipients).length > 0}
-                            getItemWarning={getRecipientWarning}
+                            getItemWarning={getRecipientChipWarning}
                             disabled={!canWriteMessages}
                             fullWidth
                             clearable
