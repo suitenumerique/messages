@@ -3445,6 +3445,30 @@ def test_apply_reply_task_does_not_retry_a_permanent_caldav_error():
     assert apply_reply.call_count == 1
 
 
+def test_apply_reply_task_does_not_give_the_url_of_a_failure(caplog):
+    error = CalDAVError("PUT http://caldav.example/alice/event.ics", status_code=403)
+    service = mock.Mock()
+    service.apply_reply.side_effect = [error]
+    with (
+        caplog.at_level("WARNING", logger="core.services.calendar.tasks"),
+        mock.patch(
+            "core.services.calendar.tasks._get_caldav_service", return_value=service
+        ),
+    ):
+        result = calendar_apply_reply_task.apply(
+            kwargs={
+                "channel_id": None,
+                "user_email": "user@example.com",
+                "ics_data": "ICS",
+                "attendee_email": "alice@corp.example",
+            }
+        ).result
+
+    assert "HTTP 403" in caplog.text
+    assert "caldav.example" not in caplog.text
+    assert "caldav.example" not in str(result)
+
+
 @pytest.mark.parametrize(
     "error",
     [ConnectionInterrupted(connection=None), RedisConnectionError("down")],

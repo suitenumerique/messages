@@ -334,11 +334,15 @@ def calendar_apply_reply_task(
     except _APPLY_REPLY_RETRY_ERRORS:
         raise
     except CalDAVError as e:
-        logger.warning("Apply-reply failed: %s", e)
+        logger.warning(
+            "Apply-reply failed for channel %s: HTTP %s", channel_id, e.status_code
+        )
+        # Not ``str(e)``: it has the URL of the resource, and Celery logs and
+        # publishes the result of a task.
         return {
             "status": "FAILURE",
             "result": None,
-            "error": str(e),
+            "error": _APPLY_REPLY_FAILURE,
         }
     except Exception as e:  # pylint: disable=broad-exception-caught
         capture_exception(e)
