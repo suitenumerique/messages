@@ -275,6 +275,30 @@ class IsAllowedToManageThreadAccess(IsAuthenticated):
         return can_manage_thread_access
 
 
+def _user_can_edit_mailbox(user, mailbox_id):
+    """True if ``user`` holds an editor role or above on the mailbox."""
+    return models.MailboxAccess.objects.filter(
+        user=user,
+        mailbox_id=mailbox_id,
+        role__in=enums.MAILBOX_ROLES_CAN_EDIT,
+    ).exists()
+
+
+class IsAllowedToChangeContactSuggestion(IsAuthenticated):
+    """Permission to hide a contact from the recipient suggestions of a
+    mailbox, or to show it again: an editor role or above on that mailbox.
+
+    The mailbox is the one given by ``mailbox_id``, else the one owning the
+    contact: unlike ``HasWriteAccessToMailbox``, it may only be known from
+    the contact. Hiding stands for every user of the mailbox.
+    """
+
+    def has_object_permission(self, request, view, obj):
+        return _user_can_edit_mailbox(
+            request.user, request.query_params.get("mailbox_id") or obj.mailbox_id
+        )
+
+
 class IsMailDomainAdmin(permissions.BasePermission):
     """
     Allows access only to users who have ADMIN MailDomainAccess
@@ -684,8 +708,4 @@ class HasWriteAccessToMailbox(IsAuthenticated):
         if not super().has_permission(request, view):
             return False
 
-        return models.MailboxAccess.objects.filter(
-            user=request.user,
-            mailbox=view.kwargs.get("mailbox_id"),
-            role__in=enums.MAILBOX_ROLES_CAN_EDIT,
-        ).exists()
+        return _user_can_edit_mailbox(request.user, view.kwargs.get("mailbox_id"))
