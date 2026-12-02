@@ -14,7 +14,7 @@ type UseValueInputParams = {
 
 /**
  * What the input of a combobox holds, and the values coming out of it as
- * chips: on a blur or Tab.
+ * chips: on a blur or Tab, at once when pasted.
  */
 export const useValueInput = ({ splitValues, valueValidator, canonical, addValues, onInputChange }: UseValueInputParams) => {
     const [inputValue, setInputValue] = useState("");
@@ -47,5 +47,14 @@ export const useValueInput = ({ splitValues, valueValidator, canonical, addValue
         return true;
     };
 
-    return { inputValue, changeInputValue, commitValues };
+    /**
+     * Adds what is pasted, merged with the text of the input around the
+     * caret: the values coming out of it as chips at once, the rest left in
+     * the input. Returns false when no value comes out, the text being a
+     * start of value to type on.
+     */
+    const pasteValues = (pasted: string, start = inputValue.length, end = start) =>
+        commitValues(inputValue.slice(0, start) + pasted + inputValue.slice(end));
+
+    return { inputValue, changeInputValue, commitValues, pasteValues };
 };

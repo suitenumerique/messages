@@ -203,6 +203,129 @@ class MailHelper {
     }
 
     /**
+     * Split recipients, typed or pasted, into the addresses they hold, in
+     * order. They are separated by commas, semicolons, line breaks or spaces,
+     * each possibly written `Name <address>`, `"Name, Jr" <address>` or as a
+     * Markdown link `[Name](mailto:address)`: the name is dropped, as the
+     * `mailto:` prefix and query. A quoted name may hold escaped characters,
+     * `\"` included. Words not followed by an `<address>` are kept as they
+     * are, being no name but a start of address. A single pass over the text,
+     * whatever it holds.
+     * @param text - the recipients to split.
+     * @returns the addresses, and the fragments that are none.
+     */
+    static splitAddressList(text: string): string[] {
+        const values: string[] = [];
+        // Words that would be the name of an <address> coming next.
+        let pendingWords: string[] = [];
+        let word = "";
+        const emit = (value: string) => {
+            const trimmed = value.trim();
+            if (!/^mailto:/i.test(trimmed)) {
+                if (trimmed) values.push(trimmed);
+                return;
+            }
+            // A mailto URL holds its addresses before its query, comma
+            // separated and maybe percent-encoded.
+            trimmed.slice("mailto:".length).split("?")[0].split(",").forEach((encoded) => {
+                let address = encoded.trim();
+                try {
+                    address = decodeURIComponent(address);
+                } catch {
+                    // Not percent-encoded after all: kept as it is.
+                }
+                if (address) values.push(address);
+            });
+        };
+        const flushPendingWords = () => {
+            pendingWords.forEach(emit);
+            pendingWords = [];
+        };
+        const endWord = () => {
+            if (!word) return;
+            if (word.includes("@")) {
+                flushPendingWords();
+                emit(word);
+            } else {
+                pendingWords.push(word);
+            }
+            word = "";
+        };
+
+        // A closing character missing once is missing for the rest of the
+        // text: not looked for again, the text is only gone through once.
+        let quotesClose = true;
+        let anglesClose = true;
+        /** Where the quoted name opened at `start` ends, past its escaped characters. */
+        const closingQuote = (start: number) => {
+            for (let at = start + 1; at < text.length; at += 1) {
+                if (text[at] === "\\") at += 1;
+                else if (text[at] === '"') return at;
+            }
+            return -1;
+        };
+        // The next `](` of a Markdown link, the `)` after it and whether it
+        // leads to a mailto URL, found once for every `[` before them: -1
+        // once there is none left.
+        let linkMiddle = -2;
+        let linkEnd = -2;
+        let linksToMailto = false;
+        /** The end of the Markdown link to a mailto URL opened at `start`, or -1. */
+        const mailtoLinkEnd = (start: number) => {
+            if (linkMiddle !== -1 && linkMiddle < start) {
+                linkMiddle = text.indexOf("](", start);
+                linkEnd = linkMiddle === -1 ? -1 : text.indexOf(")", linkMiddle + 2);
+                // Without a `)` after it, no link is left to close.
+                if (linkEnd === -1) linkMiddle = -1;
+                linksToMailto = linkMiddle !== -1 && /^\s*mailto:/i.test(text.slice(linkMiddle + 2, linkEnd));
+            }
+            return linkMiddle !== -1 && linksToMailto ? linkEnd : -1;
+        };
+
+        let index = 0;
+        while (index < text.length) {
+            const char = text[index];
+            const closing = char === '"' && quotesClose ? closingQuote(index)
+                : char === "<" && anglesClose ? text.indexOf(">", index + 1)
+                : char === "[" ? mailtoLinkEnd(index)
+                : -1;
+            if (closing === -1) {
+                if (char === '"') quotesClose = false;
+                if (char === "<") anglesClose = false;
+            }
+            if (char === '"' && closing !== -1) {
+                endWord();
+                pendingWords.push(text.slice(index + 1, closing).replace(/\\(.)/gs, "$1"));
+                index = closing + 1;
+            } else if (char === "<" && closing !== -1) {
+                endWord();
+                pendingWords = [];
+                emit(text.slice(index + 1, closing));
+                index = closing + 1;
+            } else if (char === "[" && closing !== -1) {
+                // Its text names the address, as before an <address>.
+                endWord();
+                pendingWords = [];
+                emit(text.slice(linkMiddle + 2, closing));
+                index = closing + 1;
+            } else if (",;\n\r".includes(char)) {
+                endWord();
+                flushPendingWords();
+                index += 1;
+            } else if (/\s/.test(char)) {
+                endWord();
+                index += 1;
+            } else {
+                word += char;
+                index += 1;
+            }
+        }
+        endWord();
+        flushPendingWords();
+        return values;
+    }
+
+    /**
      * Validate an array of recipients, all values must be valid email addresses.
      */
     static areRecipientsValid(recipients: string[] | undefined = [], required: boolean = true) {

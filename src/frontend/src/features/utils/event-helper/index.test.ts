@@ -70,4 +70,40 @@ describe('EventHelper', () => {
         });
     });
 
+    describe('hasPrimaryModifier', () => {
+        afterEach(() => {
+            vi.restoreAllMocks();
+        });
+
+        it('should take ⌘ on Apple devices, not Ctrl', () => {
+            vi.spyOn(navigator, 'userAgent', 'get').mockReturnValue('Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7)');
+            expect(EventHelper.hasPrimaryModifier({ metaKey: true, ctrlKey: false })).toBe(true);
+            expect(EventHelper.hasPrimaryModifier({ metaKey: false, ctrlKey: true })).toBe(false);
+        });
+
+        it('should take Ctrl elsewhere, not the Windows key', () => {
+            vi.spyOn(navigator, 'userAgent', 'get').mockReturnValue('Mozilla/5.0 (Windows NT 10.0; Win64; x64)');
+            expect(EventHelper.hasPrimaryModifier({ metaKey: false, ctrlKey: true })).toBe(true);
+            expect(EventHelper.hasPrimaryModifier({ metaKey: true, ctrlKey: false })).toBe(false);
+        });
+    });
+
+    describe('hideNativeDragImage', () => {
+        afterEach(() => {
+            vi.useRealTimers();
+        });
+
+        it('should give an empty element of the page as the drag image, then remove it', () => {
+            vi.useFakeTimers();
+            const setDragImage = vi.fn<(image: Element, x: number, y: number) => void>();
+
+            EventHelper.hideNativeDragImage({ setDragImage } as unknown as DataTransfer);
+
+            const [image] = setDragImage.mock.calls[0];
+            expect(image.isConnected).toBe(true);
+            expect(image.childNodes).toHaveLength(0);
+            vi.runAllTimers();
+            expect(image.isConnected).toBe(false);
+        });
+    });
 });
