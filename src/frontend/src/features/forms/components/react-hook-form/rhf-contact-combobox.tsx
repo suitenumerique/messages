@@ -199,6 +199,7 @@ export const RhfContactComboBox = ({ warning = false, mailbox, ...props }: RhfCo
                     aria-invalid={hasError}
                     value={field.value}
                     valueValidator={MailHelper.isValidEmail}
+                    splitValues={MailHelper.splitAddressList}
                     valueTransformer={MailHelper.normalizeEmailDomain}
                     onChange={(value) => setValue(props.name, value, { shouldDirty: true })}
                     onInputChange={(value) => setSearchQuery(value.trim())}

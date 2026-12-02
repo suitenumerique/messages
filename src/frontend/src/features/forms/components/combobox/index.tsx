@@ -11,8 +11,11 @@ import { ComboBoxOptionAction, useOptionActions } from "./use-option-actions";
 import { useValueInput } from "./use-value-input";
 import { useChipList } from "./use-chip-list";
 import { isSameOrder, unique } from "./values";
+import { useChipDragAndDrop } from "./drag/use-chip-drag-and-drop";
+import { CHIP_DRAGGING_CLASS } from "./drag/chip-drag-preview";
 
 export type { ComboBoxOptionAction } from "./use-option-actions";
+export { isComboBoxChipDrag } from "./drag/use-chip-drag-and-drop";
 
 // react-aria lowers it to the room left on the side the menu opens to.
 const MENU_MAX_HEIGHT = 320;
@@ -20,7 +23,7 @@ const MENU_MAX_HEIGHT = 320;
 /** The value an option stands for. */
 const optionValue = (option: Option) => option.value || option.label;
 
-const splitOnSeparators = (text: string) => text.split(/[,; ]/);
+const splitOnSeparators = (text: string) => text.split(/[,;\s]/);
 
 export type ComboBoxProps =  {
     onInputChange?: (value: string) => void;
@@ -37,6 +40,11 @@ export type ComboBoxProps =  {
      * the chip is built so what the user sees is what gets submitted.
      */
     valueTransformer?: (value: string) => string,
+    /**
+     * Splits what is typed or pasted into values, by default on commas,
+     * semicolons and whitespace. Pasted values become chips at once.
+     */
+    splitValues?: (text: string) => string[],
     /**
      * Short warning to attach to a selected value (rendered on its chip).
      * Return nothing for values that need no warning.
@@ -56,6 +64,14 @@ export type ComboBoxProps =  {
      * values already picked are left out.
      */
     fallbackSection?: { title: string, options: Option[], limit?: number },
+    /**
+     * Lets the chips be dragged, with a mouse or after a long press, the
+     * selected ones together: to reorder them, or into another combobox of
+     * the same group, which moves them there, also when it belongs to another
+     * form of the page. From another browser window, the chips are copied:
+     * that window cannot learn of the drop.
+     */
+    dragGroup?: string,
     /**
      * "floating" (default) animates the label above the value, like the
      * ui-kit Select. "inline" puts the label in a left column and the field
@@ -77,9 +93,10 @@ export const ComboBox = (props: ComboBoxProps) => {
     const wrapperRef = useRef<HTMLDivElement>(null);
     // `className` is merged into the root classes below instead of being
     // spread, otherwise a caller-provided value would replace `c__combobox`.
-    const { valueTransformer, getItemWarning, getOptionAction, fallbackSection, className, variant = "floating", actions, ...fieldProps } = props;
+    const { valueTransformer, splitValues = splitOnSeparators, getItemWarning, getOptionAction, fallbackSection, dragGroup, className, variant = "floating", actions, ...fieldProps } = props;
     const fallbackSectionTitleId = useId();
     const removeHintId = useId();
+    const valueRowRef = useRef<HTMLDivElement>(null);
     const inline = variant === "inline";
     const canonical = useCallback(
         (value: string): string => (valueTransformer ? valueTransformer(value) : value),
@@ -105,8 +122,19 @@ export const ComboBox = (props: ComboBoxProps) => {
     /** Adds chips after the others, a value already there staying where it is. */
     const addValues = (added: string[]) => changeValues(unique([...values, ...added.map(canonical)]));
     const chipList = useChipList({ values, onValuesChange: changeValues, inputRef });
-    const { inputValue, changeInputValue, commitValues } = useValueInput({
-        splitValues: splitOnSeparators,
+    const chipDrag = useChipDragAndDrop({
+        dragGroup,
+        disabled: props.disabled,
+        values,
+        onValuesChange: changeValues,
+        canonical,
+        selectedValues: chipList.selectedValues,
+        clearSelection: chipList.clearSelection,
+        valueRowRef,
+        inputRef,
+    });
+    const { inputValue, changeInputValue, commitValues, pasteValues } = useValueInput({
+        splitValues,
         valueValidator: props.valueValidator,
         canonical,
         addValues,
@@ -151,9 +179,9 @@ export const ComboBox = (props: ComboBoxProps) => {
         inputRef,
         openMenu: () => openMenu(),
     });
-    // Android takes the focus away from the input on its own long press on
-    // an option.
-    const ignoresInputBlur = () => optionActions.ignoresInputBlur();
+    // Android takes the focus away from the input on its own long press, on
+    // a chip as on an option.
+    const ignoresInputBlur = () => optionActions.ignoresInputBlur() || chipDrag.isTouchingChip();
     /** Turns an option into a chip, the input emptied for the next one. */
     const pickOption = (option: Option) => {
         // An option may carry a value the transformer would change (e.g. its
@@ -210,6 +238,7 @@ export const ComboBox = (props: ComboBoxProps) => {
         size: 4,
         onBlurCapture: () => {
             if (!ignoresInputBlur()) commitValues(inputValue);
+            else chipDrag.handleInputBlurByTouch();
         },
         onChange: (e) => {
             // Synchronously update the input value
@@ -217,6 +246,13 @@ export const ComboBox = (props: ComboBoxProps) => {
             // https://dev.to/kwirke/solving-caret-jumping-in-react-inputs-36ic
             changeInputValue((e.target as HTMLInputElement).value);
             optionActions.stopBrowsing();
+        },
+        onPaste: (e) => {
+            const input = e.currentTarget as HTMLInputElement;
+            const start = input.selectionStart ?? inputValue.length;
+            if (pasteValues(e.clipboardData.getData("text/plain"), start, input.selectionEnd ?? start)) {
+                e.preventDefault();
+            }
         },
         onKeyDown: (e) => {
             // The focus stays in the input, out of reach of the
@@ -245,6 +281,15 @@ export const ComboBox = (props: ComboBoxProps) => {
         },
     });
 
+    // Pasted on a chip, it goes to the input.
+    const handleChipPaste = (event: React.ClipboardEvent) => {
+        event.preventDefault();
+        const pasted = event.clipboardData.getData("text/plain");
+        if (!pasteValues(pasted)) changeInputValue(inputValue + pasted);
+        chipList.clearSelection();
+        chipList.focusInput();
+    };
+
     const labelProps = getLabelProps();
     const renderMenuItem = (item: Option, index: number) => {
         const { itemProps: actionItemProps, button: actionButton } = optionActions.getOptionActionProps(item, index);
@@ -264,7 +309,14 @@ export const ComboBox = (props: ComboBoxProps) => {
         );
     };
     const valueRow = (
-        <div className="c__combobox__value">
+        <div className="c__combobox__value" ref={valueRowRef} {...chipDrag.chipTouchHandlers}>
+            {chipDrag.dropSpot && (
+                <span
+                    className="c__combobox__drop-caret"
+                    aria-hidden="true"
+                    style={{ left: chipDrag.dropSpot.left, top: chipDrag.dropSpot.top, height: chipDrag.dropSpot.height }}
+                />
+            )}
             {values.map((value) => (
                 <input key={value} type="hidden" name={props.name} value={value} />
             ))}
@@ -272,13 +324,20 @@ export const ComboBox = (props: ComboBoxProps) => {
                 <div
                     role="grid"
                     aria-labelledby={labelProps.id}
+                    aria-multiselectable="true"
                     className="c__combobox__chips"
                 >
                     {values.map((value) => (
                         <Chip
                             key={value}
                             {...chipList.getChipProps(value)}
+                            {...chipDrag.getChipDragProps(value)}
+                            onPaste={handleChipPaste}
                             aria-describedby={removeHintId}
+                            className={clsx({
+                                "c__combobox__chip--selected": chipList.selectedValues.includes(value),
+                                [CHIP_DRAGGING_CLASS]: chipDrag.draggedValues.includes(value),
+                            })}
                             label={value}
                             warning={getItemWarning?.(value)}
                             onRemove={() => chipList.remove([value])}
@@ -310,6 +369,8 @@ export const ComboBox = (props: ComboBoxProps) => {
             {actions}
         </div>
     );
+    const { deactivate: deactivateChips } = chipList;
+    const { handleInputFocus: forgetTouchBlur } = chipDrag;
 
     // A value received that the transformer changes, or that holds a value
     // twice (a restored draft, say), is reported as the chips show it: what
@@ -321,11 +382,11 @@ export const ComboBox = (props: ComboBoxProps) => {
     // Native listeners, as React drops the focus events fired during a commit:
     // react-modal gives the focus back to the input while unmounting, so a
     // React onFocus would never tell the menu it may open again.
-    const { deactivate: deactivateChips } = chipList;
     useEffect(() => {
         const input = inputRef.current;
         if (!input) return;
         const handleFocus = () => {
+            forgetTouchBlur();
             setInputFocused(true);
             deactivateChips();
         };
@@ -336,7 +397,7 @@ export const ComboBox = (props: ComboBoxProps) => {
             input.removeEventListener("focus", handleFocus);
             input.removeEventListener("blur", handleBlur);
         };
-    }, [deactivateChips]);
+    }, [deactivateChips, forgetTouchBlur]);
 
     useEffect(() => {
         if (props.autoFocus) inputRef.current?.focus();
@@ -366,15 +427,17 @@ export const ComboBox = (props: ComboBoxProps) => {
             )}
             <div className="c__combobox__wrapper" ref={wrapperRef} onClick={(event) => {
                 // A chip takes the focus of its click. Elsewhere, a click
-                // goes to the input.
+                // ends their selection and goes to the input.
                 if ((event.target as Element).closest(".c__combobox__chip")) return;
+                chipList.clearSelection();
                 inputRef.current?.focus();
             }} onBlur={(event) => {
-                // Out of the field, no chip stays active.
+                // Out of the field, no chip stays selected, nor active.
                 if (!event.currentTarget.contains(event.relatedTarget as Node | null)) {
+                    chipList.clearSelection();
                     chipList.deactivate();
                 }
-            }}>
+            }} {...chipDrag.dropHandlers}>
                 {inline ? (
                     <>
                         {valueRow}
