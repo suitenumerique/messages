@@ -1,22 +1,32 @@
 import { Field, LabelledBox, SelectProps } from "@gouvfr-lasuite/ui-components";
 import clsx from "clsx";
-import { useCombobox, useMultipleSelection } from "downshift"
-import { ReactNode, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCombobox } from "downshift"
+import { ReactNode, useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 import { Chip } from "./chip";
 import { Button, Option } from "@gouvfr-lasuite/ui-components";
 import { Icon } from "@/features/ui/components/icon";
 import { useTranslation } from "react-i18next";
 import { Popover } from "react-aria-components";
+import { useValueInput } from "./use-value-input";
+import { useChipList } from "./use-chip-list";
+import { isSameOrder, unique } from "./values";
 
 // react-aria lowers it to the room left on the side the menu opens to.
 const MENU_MAX_HEIGHT = 320;
 
+/** The value an option stands for. */
+const optionValue = (option: Option) => option.value || option.label;
+
+const splitOnSeparators = (text: string) => text.split(/[,; ]/);
+
 export type ComboBoxProps =  {
     onInputChange?: (value: string) => void;
+    /** The chips, by value, when the field is controlled. */
     value?: string[],
+    /** The chips the field starts with, when it is not controlled. */
     defaultValue?: string[],
+    /** Called with the values of the chips as they change. */
     onChange?: (value: string[]) => void,
-    renderChipLabel?: (item: Option) => string,
     valueValidator?: (value: string) => boolean,
     /**
      * Canonicalizes a value on its way in, from any source: typed, pasted,
@@ -45,91 +55,70 @@ export type ComboBoxProps =  {
 
 export const ComboBox = (props: ComboBoxProps) => {
     const { t } = useTranslation();
-    const [inputValue, setInputValue] = useState('');
     const [inputFocused, setInputFocused] = useState(false);
     const inputRef = useRef<HTMLInputElement>(null);
     const wrapperRef = useRef<HTMLDivElement>(null);
     // `className` is merged into the root classes below instead of being
     // spread, otherwise a caller-provided value would replace `c__combobox`.
     const { valueTransformer, getItemWarning, className, variant = "floating", actions, ...fieldProps } = props;
+    const removeHintId = useId();
     const inline = variant === "inline";
     const canonical = useCallback(
         (value: string): string => (valueTransformer ? valueTransformer(value) : value),
         [valueTransformer]
     );
-    const toOption = useCallback((value: string): Option => {
-        const transformed = canonical(value);
-        return { label: transformed, value: transformed };
-    }, [canonical]);
+    // Controlled through `value`, else kept here from `defaultValue` on.
+    const [uncontrolledValues, setUncontrolledValues] = useState(props.defaultValue ?? []);
+    const receivedValues = props.value ?? uncontrolledValues;
     /**
-     * Keep one option per canonical value, first occurrence wins.
+     * The chips: one per canonical value, first occurrence wins.
      *
-     * Two entries that differ only by what the transformer folds (domain
-     * case, say) become the same address once transformed, so without this
-     * a restored draft renders duplicate chips and `onChange` submits the
-     * same recipient twice.
+     * Two entries that differ only by what the transformer folds (case, say)
+     * become the same value once transformed, so without this a restored
+     * value renders duplicate chips and `onChange` reports the same value
+     * twice.
      */
-    const dedupe = useCallback((options: Option[]): Option[] => {
-        const seen = new Set<string>();
-        return options.filter((option) => {
-            const key = option.value ?? option.label;
-            if (seen.has(key)) return false;
-            seen.add(key);
-            return true;
-        });
-    }, []);
-    const { getSelectedItemProps, getDropdownProps, removeSelectedItem, addSelectedItem, selectedItems, setSelectedItems } = useMultipleSelection<Option>({
-        initialSelectedItems: dedupe((props.value || props.defaultValue || []).map(toOption)),
-        stateReducer: (state, { type, changes}) => {
-            if(type === useMultipleSelection.stateChangeTypes.DropdownKeyDownBackspace) {
-                // Give focus to the last selected item instead of deleting it when pressing backspace
-                return {
-                    ...state,
-                    activeIndex: state.selectedItems.length > 0 ? state.selectedItems.length - 1 : -1,
-                }
-            }
-            if(type === useMultipleSelection.stateChangeTypes.SelectedItemKeyDownBackspace) {
-                // Update the activeIndex to the previous item when deleting a chip that is not the last one
-                // otherwise the focus is lost and the user is no more able to navigate through the chip list
-                return { ...state, ...changes, activeIndex: changes.activeIndex ? state.activeIndex - 1 : -1 }
-            }
-            if (type === useMultipleSelection.stateChangeTypes.SelectedItemKeyDownNavigationPrevious) {
-                // Loop to the last selected item when user wants to navigate
-                // to the previous item and the first one is already focused
-                return {
-                    ...changes,
-                    activeIndex: state.activeIndex === 0 ? state.selectedItems.length - 1 : changes.activeIndex,
-                }
-            }
-            return { ...state, ...changes }
-        },
-    })
-    const filteredOptions = useMemo(() => {
-        // Compare on the transformed value: a stored contact whose address
-        // differs only by what the transformer canonicalizes (e.g. domain
-        // case) would otherwise stay offered after being picked, and could be
-        // added a second time.
-        const selected = new Set(selectedItems.map(item => item.value || item.label));
-        // Limit the options list to 10 items to avoid performance issues
-        return props.options.filter(option => {
+    const values = useMemo(() => unique(receivedValues.map(canonical)), [receivedValues, canonical]);
+    /** Replaces the chips. */
+    const changeValues = (next: string[]) => {
+        if (props.value === undefined) setUncontrolledValues(next);
+        props.onChange?.(next);
+    };
+    /** Adds chips after the others, a value already there staying where it is. */
+    const addValues = (added: string[]) => changeValues(unique([...values, ...added.map(canonical)]));
+    const chipList = useChipList({ values, onValuesChange: changeValues, inputRef });
+    const { inputValue, changeInputValue, commitValues } = useValueInput({
+        splitValues: splitOnSeparators,
+        valueValidator: props.valueValidator,
+        canonical,
+        addValues,
+        onInputChange: props.onInputChange,
+    });
+    const withoutSelected = useCallback((options: Option[]): Option[] => {
+        // Compare on the transformed value: an option whose value differs
+        // only by what the transformer canonicalizes (e.g. case) would
+        // otherwise stay offered after being picked, and could be added a
+        // second time.
+        const selected = new Set(values);
+        return options.filter(option => {
             const raw = option.value ?? option.label;
             // An option carrying no string value cannot match a selected chip.
             return typeof raw !== 'string' || !selected.has(canonical(raw));
-        }).slice(0, 10);
-    }, [props.options, selectedItems, canonical])
-    const showLabelAsPlaceholder = useMemo(
-        () => selectedItems.length === 0 && !inputValue && !inputFocused,
-        [inputFocused, inputValue, selectedItems]
-    )
-    const extractNewItemsIfNeeded = () => {
-        const [newItems, rest] = parseInputValue(inputValue);
-        if (newItems.length > 0) {
-            setSelectedItems(dedupe([...selectedItems, ...newItems]));
-            setInputValue(rest);
-            return true;
-        }
-        return false;
-    }
+        });
+    }, [values, canonical]);
+    // Limit the options list to 10 items to avoid performance issues
+    const filteredOptions = useMemo(
+        () => withoutSelected(props.options).slice(0, 10),
+        [props.options, withoutSelected]
+    );
+    const showLabelAsPlaceholder = values.length === 0 && !inputValue && !inputFocused;
+    /** Turns an option into a chip, the input emptied for the next one. */
+    const pickOption = (option: Option) => {
+        // An option may carry a value the transformer would change (e.g. its
+        // case): added like typed input, canonicalized.
+        addValues([optionValue(option)]);
+        changeInputValue('');
+    };
 
     const {
         getInputProps,
@@ -138,113 +127,86 @@ export const ComboBox = (props: ComboBoxProps) => {
         getLabelProps,
         isOpen,
         highlightedIndex,
-        selectedItem,
         closeMenu,
     } = useCombobox(
         {
             items: filteredOptions,
             itemToString: (item) => item?.label || item?.value || '',
+            // A picked option becomes a chip: downshift would otherwise write
+            // its label in the input, and keep it as picked, so that picking
+            // it again once its chip is removed would change nothing.
+            selectedItem: null,
+            inputValue,
             onSelectedItemChange: ({ selectedItem }) => {
-                if (!selectedItem) return;
-                // Menu entries come from stored contacts, which keep the case
-                // they were received in; canonicalize them like typed input.
-                addSelectedItem(toOption(selectedItem.value || selectedItem.label));
-                setInputValue('');
+                if (selectedItem) pickOption(selectedItem);
             },
             defaultHighlightedIndex: 0,
-            onInputValueChange: ({ inputValue: newInputValue }) => {
-                const isPasted = newInputValue.length - inputValue?.length > 1
-                const [newItems, rest] = parseInputValue(newInputValue);
-                if (isPasted && newItems.length > 0) {
-                    setSelectedItems(dedupe([...selectedItems, ...newItems]));
-                    setInputValue(rest);
-                    props.onInputChange?.(rest);
-                    return;
-                }
-                setInputValue(newInputValue)
-                props.onInputChange?.(newInputValue);
-            }
+            // Typing goes through onChange, a picked option through
+            // onSelectedItemChange: only Escape on a closed menu is left,
+            // which clears the input.
+            onInputValueChange: ({ type, inputValue: newInputValue }) => {
+                if (type === useCombobox.stateChangeTypes.InputKeyDownEscape) changeInputValue(newInputValue);
+            },
         }
     );
-    const inputProps = getInputProps(
-        {
-            ...getDropdownProps({
-                ref: inputRef,
-                size: 4,
-                value: inputValue,
-                onBlurCapture: extractNewItemsIfNeeded,
-                onBlur: () => { setInputFocused(false) },
-                onFocus: () => { setInputFocused(true) },
-                onChange: (e) => {
-                    // Synchronously update the input value
-                    // This is important to avoid cursor jumping to the end of the input
-                    // https://dev.to/kwirke/solving-caret-jumping-in-react-inputs-36ic
-                    setInputValue((e.target as HTMLInputElement).value);
-                },
-                onKeyDown: (e) => {
-                    if (e.key === 'Tab') {
-                        if (inputValue.length > 0) {
-                            const created = extractNewItemsIfNeeded();
-                            if (created) {
-                                e.preventDefault();
-                                e.stopPropagation();
-                            }
-                        }
+    const inputProps = getInputProps({
+        ref: inputRef,
+        size: 4,
+        onBlurCapture: () => {
+            commitValues(inputValue);
+        },
+        onFocus: () => {
+            setInputFocused(true);
+            chipList.deactivate();
+        },
+        onBlur: () => {
+            setInputFocused(false);
+        },
+        onChange: (e) => {
+            // Synchronously update the input value
+            // This is important to avoid cursor jumping to the end of the input
+            // https://dev.to/kwirke/solving-caret-jumping-in-react-inputs-36ic
+            changeInputValue((e.target as HTMLInputElement).value);
+        },
+        onKeyDown: (e) => {
+            chipList.handleInputKeyDown(e);
+            if (e.key === 'Tab') {
+                if (inputValue.length > 0) {
+                    const created = commitValues(inputValue);
+                    if (created) {
+                        e.preventDefault();
+                        e.stopPropagation();
                     }
-                },
-            }),
-        }
-    );
-
-    const parseInputValue = useCallback((value: string): [Option[], string] => {
-        const values = value.split(/[,; ]/).filter(item => item.trim().length > 0);
-        let validValues: string[] = values;
-        let invalidValues: string[] = [];
-
-        if (props.valueValidator) {
-            validValues = values.filter(item => props.valueValidator!(item));
-            invalidValues = values.filter(item => !validValues.includes(item));
-        }
-
-        // Rejected values go back into the input verbatim so the user can fix
-        // what they actually typed; only accepted ones are canonicalized.
-        return [validValues.map(toOption),
-            validValues.length === 0 ? value : invalidValues.join(', ')];
-    }, [props.valueValidator, toOption]);
-
-    useEffect(() => {
-        props.onChange?.(selectedItems.map(item => item.value || item.label));
-    }, [selectedItems]);
-
-    useEffect(() => {
-        if (props.autoFocus) inputRef.current?.focus();
-    }, [props.autoFocus]);
+                }
+            }
+        },
+    });
 
     const labelProps = getLabelProps();
     const valueRow = (
         <div className="c__combobox__value">
-            {selectedItems.map((selectedItem, index) => (
-                <input
-                    key={`input-${selectedItems.length}-${index}`}
-                    type="hidden"
-                    name={props.name}
-                    value={selectedItem.value || selectedItem.label}
-                />
+            {values.map((value) => (
+                <input key={value} type="hidden" name={props.name} value={value} />
             ))}
-            {Array.from(selectedItems).map((item, index) => (
-                <Chip
-                    {...getSelectedItemProps({
-                        selectedItem: item,
-                        index,
-                    })}
-                    key={`chip-${selectedItems.length}-${index}`}
-                    label={item.label}
-                    warning={getItemWarning?.(item.value || item.label)}
-                    onRemove={() => {
-                        removeSelectedItem(item)
-                    }}
-                />
-            ))}
+            {values.length > 0 && (
+                <div
+                    role="grid"
+                    aria-labelledby={labelProps.id}
+                    className="c__combobox__chips"
+                >
+                    {values.map((value) => (
+                        <Chip
+                            key={value}
+                            {...chipList.getChipProps(value)}
+                            aria-describedby={removeHintId}
+                            label={value}
+                            warning={getItemWarning?.(value)}
+                            onRemove={() => chipList.remove([value])}
+                        />
+                    ))}
+                </div>
+            )}
+            <span id={removeHintId} hidden>{t("Press Delete or Backspace to remove.")}</span>
             <span className="c__combobox__input" data-value={inputValue}>
                 <input {...inputProps} />
             </span>
@@ -254,13 +216,13 @@ export const ComboBox = (props: ComboBoxProps) => {
     // steal the focus back to this input.
     const actionsRow = (
         <div className="c__select__inner__actions" onClick={(e) => e.stopPropagation()}>
-            {props.clearable && !props.disabled && selectedItems.length > 0 && (
+            {props.clearable && !props.disabled && values.length > 0 && (
                 <Button
                   variant="tertiary"
                   size="nano"
                   aria-label={t('Clear selected items')}
                   className="c__select__inner__actions__clear"
-                  onClick={() => setSelectedItems([])}
+                  onClick={() => chipList.remove(values)}
                   icon={<Icon name="close" />}
                   type="button"
                 />
@@ -268,6 +230,17 @@ export const ComboBox = (props: ComboBoxProps) => {
             {actions}
         </div>
     );
+
+    // A value received that the transformer changes, or that holds a value
+    // twice (a restored draft, say), is reported as the chips show it: what
+    // is submitted is what is shown.
+    useEffect(() => {
+        if (!isSameOrder(values, receivedValues)) props.onChange?.(values);
+    }, [values, receivedValues]);
+
+    useEffect(() => {
+        if (props.autoFocus) inputRef.current?.focus();
+    }, [props.autoFocus]);
 
     return (
         <Field className={clsx("c__combobox", {
@@ -291,8 +264,16 @@ export const ComboBox = (props: ComboBoxProps) => {
                     {props.label}
                 </label>
             )}
-            <div className="c__combobox__wrapper" ref={wrapperRef} onClick={() => {
+            <div className="c__combobox__wrapper" ref={wrapperRef} onClick={(event) => {
+                // A chip takes the focus of its click. Elsewhere, a click
+                // goes to the input.
+                if ((event.target as Element).closest(".c__combobox__chip")) return;
                 inputRef.current?.focus();
+            }} onBlur={(event) => {
+                // Out of the field, no chip stays active.
+                if (!event.currentTarget.contains(event.relatedTarget as Node | null)) {
+                    chipList.deactivate();
+                }
             }}>
                 {inline ? (
                     <>
@@ -331,7 +312,6 @@ export const ComboBox = (props: ComboBoxProps) => {
                             <li
                                 className={clsx("c__combobox__menu__item", {
                                     "c__combobox__menu__item--highlight": highlightedIndex === index,
-                                    "c__combobox__menu__item--selected": selectedItem === item,
                                 })}
                                 key={item.value}
                                 {...getItemProps({item, index})}

@@ -209,7 +209,7 @@ class MailHelper {
         if (required && (recipients.length === 0)) {
             return false;
         }
-        if (!recipients.every(r => this.isValidEmail(r))) {
+        if (!recipients.every(r => MailHelper.isValidEmail(r))) {
             return false;
         }
         return true;
@@ -265,20 +265,20 @@ class MailHelper {
      * Returns the input unchanged when it has no domain to normalize.
      */
     static normalizeEmailDomain(email: string): string {
-        const parts = this.splitEmail(email.trim());
+        const parts = MailHelper.splitEmail(email.trim());
         if (!parts) return email.trim();
         return `${parts[0]}@${parts[1].toLowerCase()}`;
     }
 
     /** True when the local part carries a character outside ASCII. */
     static hasNonAsciiLocalPart(email: string): boolean {
-        const parts = this.splitEmail(email);
+        const parts = MailHelper.splitEmail(email);
         return !!parts && !ASCII_ONLY.test(parts[0]);
     }
 
     /** True when the domain carries a character outside ASCII (an IDN). */
     static hasNonAsciiDomain(email: string): boolean {
-        const parts = this.splitEmail(email);
+        const parts = MailHelper.splitEmail(email);
         return !!parts && !ASCII_ONLY.test(parts[1]);
     }
 
@@ -286,8 +286,8 @@ class MailHelper {
      * Get the domain from an email address.
      */
     static getDomainFromEmail(email: string) {
-        if (!this.isValidEmail(email)) return undefined;
-        return this.splitEmail(email)?.[1];
+        if (!MailHelper.isValidEmail(email)) return undefined;
+        return MailHelper.splitEmail(email)?.[1];
     }
 
     /**
@@ -295,7 +295,7 @@ class MailHelper {
      * if the domain is a supported one (see SUPPORTED_IMAP_DOMAINS)
      */
     static getImapConfigFromEmail(email: string): ImapConfig | undefined {
-        const domain = this.getDomainFromEmail(email);
+        const domain = MailHelper.getDomainFromEmail(email);
         if (!domain) return undefined;
 
         return Array
