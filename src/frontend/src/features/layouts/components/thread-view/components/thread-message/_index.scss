@@ -35,50 +35,48 @@
     }
 }
 
-.thread-message[data-trashed="true"] .banner {
-    margin-bottom: var(--c--globals--spacings--xs);
-}
-
 .thread-message[data-unread="true"] {
     outline-color: var(--c--contextuals--border--semantic--brand--tertiary);
     outline-width: 2px;
 }
 
-.thread-message--delivery-failed,
-.thread-message--delivery-retry {
-    padding-top: 0;
-    padding-inline: 0;
-
-    > .banner:first-child {
-        border-radius: 6px 6px 0 0;
-        border: none;
-    }
-
-    > .thread-message__header,
-    > .thread-message__body,
-    > .thread-message__footer,
-    > .thread-message__reply-slot,
-    > .thread-message__reply-form,
-    > .thread-message__loading {
-        padding-inline: var(--c--globals--spacings--base);
-    }
-
-    > .thread-message__header {
-        padding-top: var(--c--globals--spacings--2xs);
+// The outline of a card carrying banners takes the color of the first, the
+// most severe (see ThreadMessageBanners), over the unread one: the read
+// indicator carries that state.
+@each $type in (error, warning, info, neutral) {
+    .thread-message.thread-message--framed-#{$type} {
+        outline-color: var(--c--contextuals--border--semantic--#{$type}--tertiary);
+        outline-width: 2px;
     }
 }
 
-.thread-message--delivery-failed {
-    outline-color: var(--c--contextuals--border--semantic--error--tertiary);
-    outline-width: 2px;
-}
+// Banners stack at the top of the card as strips running to its edges,
+// through its padding.
+.thread-message__banners {
+    display: flex;
+    flex-direction: column;
+    margin-top: calc(-1 * var(--c--globals--spacings--2xs));
+    margin-inline: calc(-1 * var(--c--globals--spacings--base));
+    margin-bottom: var(--c--globals--spacings--2xs);
+    // Rounded as the card, which does not clip its content.
+    border-radius: 8px 8px 0 0;
+    overflow: hidden;
 
-.thread-message--delivery-retry {
-    outline-color: var(--c--contextuals--border--semantic--warning--tertiary);
-    outline-width: 2px;
+    .banner {
+        border-width: 0;
+        border-radius: 0;
+    }
+
+    // Two banners are told apart by a rule in the color of the lower one.
+    .banner + .banner {
+        border-top-width: 1px;
+    }
 }
 
 .thread-message__header {
+    // Keeps the negative top margin of the banners inside the header, which
+    // would otherwise pull it, and its fold toggle, above the card.
+    display: flow-root;
     border-bottom: 1px solid var(--c--contextuals--border--surface--primary);
     padding-bottom: var(--c--globals--spacings--base);
     position: relative;
@@ -136,9 +134,12 @@
     flex-direction: row;
     gap: var(--c--globals--spacings--sm);
     width: 100%;
+    padding-top: var(--c--globals--spacings--sm);
 
     & > .thread-message__header-content-avatar {
         flex-shrink: 0;
+        position: relative;
+        align-self: start;
 
         .c__avatar {
             height: 2rem;
@@ -163,6 +164,23 @@
         }
     }
 
+}
+
+// Unread marker, the same as in the thread list (see
+// .thread-item__read-indicator). It sits in the card's padding, left of the
+// avatar, so that nothing moves once the message is read.
+.thread-message__read-indicator {
+    --size: 0.375rem;
+    position: absolute;
+    top: 50%;
+    right: calc(100% + (var(--c--globals--spacings--base) - var(--size)) / 2);
+    transform: translateY(-50%);
+    width: var(--size);
+    height: var(--size);
+    border-radius: 50%;
+    box-sizing: border-box;
+    background-color: var(--c--contextuals--background--semantic--brand--primary);
+    border: 0.5px solid var(--c--contextuals--border--semantic--contextual--primary);
 }
 
 .thread-message__header-rows {
@@ -393,10 +411,6 @@
     .message-reply-form-container--detached {
         margin-inline: 0;
     }
-}
-
-.banner:has(.thread-message__external-images-banner) {
-    margin-bottom: var(--c--globals--spacings--2xs);
 }
 
 .banner:has(+ .thread-message__body) {
