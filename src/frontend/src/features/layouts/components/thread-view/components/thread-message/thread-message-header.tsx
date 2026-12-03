@@ -3,22 +3,21 @@ import { useTranslation } from "react-i18next";
 import { Tooltip } from "@/features/ui/components/tooltip";
 import { IconType, IconSize, UserAvatar } from "@gouvfr-lasuite/ui-components";
 import { MessageDeliveryStatusChoices, MessageRecipient } from "@/features/api/gen/models";
-import { Banner } from "@/features/ui/components/banner";
 import { Badge } from "@/features/ui/components/badge";
 import { ContactChip, ContactChipDeliveryStatus, ContactChipDeliveryAction } from "@/features/ui/components/contact-chip";
 import { DateHelper } from "@/features/utils/date-helper";
-import useTrash from "@/features/message/use-trash";
-import useAbility, { Abilities } from "@/hooks/use-ability";
 import { useMailboxContext } from "@/features/providers/mailbox";
 import { ThreadMessageHeaderProps } from "./types";
 import ThreadMessageActions from "./thread-message-actions";
 import ThreadMessageRecipients from "./thread-message-recipients";
+import { ThreadMessageBanners } from "./thread-message-banners";
 import { useAuth } from "@/features/auth";
-import { Edit, Error as ErrorIcon, Restore } from "@gouvfr-lasuite/ui-components/icons";
+import { Edit, Error as ErrorIcon } from "@gouvfr-lasuite/ui-components/icons";
 import { Icon } from "@/features/ui/components/icon";
 
 const ThreadMessageHeader = ({
     message,
+    banners,
     draftMessage,
     isLatest,
     isFolded,
@@ -31,35 +30,13 @@ const ThreadMessageHeader = ({
 }: ThreadMessageHeaderProps) => {
     const { t, i18n } = useTranslation();
     const { user } = useAuth();
-    const { markAsUntrashed } = useTrash();
-    const { selectedMailbox, selectedThread } = useMailboxContext();
-    // Untrash is a shared-state mutation — only show the banner action
-    // to users who have full edit rights on the thread.
-    const canEditThread = useAbility(Abilities.CAN_EDIT_THREAD, selectedThread ?? null);
+    const { selectedMailbox } = useMailboxContext();
 
-    // Derived state specific to header. 'none' = we couldn't verify the sender
-    // (missing DKIM, no upstream auth data); 'fail' = explicit DMARC disavowal
-    // from the sender's domain, i.e. almost certainly a forgery.
+    // Marks the sender chip, next to the banner telling why (see
+    // useMessageStateBanners).
     const senderAuth = message.stmsg_headers?.['sender-auth'];
     const isUnverifiedSender = senderAuth === 'none';
     const isForgedSender = senderAuth === 'fail';
-
-    // A processing step (a blocking integration/webhook, spam check, …)
-    // failed repeatedly, so the message was force-delivered without it once
-    // the inbound deferral window expired. Warn prominently.
-    const processingFailed = Boolean(message.stmsg_headers?.['processing-failed']);
-
-    // The stored message exists but the server cannot turn it back into
-    // content, so every field below renders blank. Say so rather than
-    // showing an empty message.
-    const isUnreadable = Boolean(message.stmsg_headers?.['unreadable']);
-
-    // Spam scanning flagged the message as probable spam but below the Junk
-    // threshold, so it was delivered to the inbox with a graded marker
-    // ('possible' < 'likely'). Show an inline caution banner.
-    const suspectedSpam = message.stmsg_headers?.['spam'];
-    const isPossibleSpam = suspectedSpam === 'possible';
-    const isLikelySpam = suspectedSpam === 'likely';
 
     const isUserSender = useMemo(() => {
         if (!message.is_sender) return false;
@@ -75,11 +52,6 @@ const ThreadMessageHeader = ({
         }
         return undefined;
     }, [message.is_sender, message.sender_user, selectedMailbox?.email, user?.id, t])
-
-    // Handler for untrash banner action
-    const handleMarkAsUntrashed = useCallback(() => {
-        markAsUntrashed({ messageIds: [message.id] });
-    }, [markAsUntrashed, message.id]);
 
     const getRecipientDeliveryStatus = useCallback((recipient: MessageRecipient): ContactChipDeliveryStatus | undefined => {
         // If the message has just been sent, it has no delivery status but for the sender it is useful to show that the message is being delivered
@@ -156,62 +128,12 @@ const ThreadMessageHeader = ({
                 title={isFolded ? t('Unfold message') : t('Fold message')}
             />
             <div>
-                {message.is_trashed && (
-                    <Banner
-                        type="info"
-                        icon={<Icon icon={Restore} />}
-                        fullWidth
-                        actions={canEditThread ? [
-                            {
-                                label: t('Restore'),
-                                onClick: handleMarkAsUntrashed,
-                            }
-                        ] : undefined}
-                    >
-                        <p>{t('This message is in the trash.')}</p>
-                    </Banner>
-                )}
-                <div className="thread-message__header-rows" style={{ marginBottom: 'var(--c--globals--spacings--sm)' }}>
-                    {isForgedSender && (
-                        <Banner type="error" compact fullWidth>
-                            <div className="thread-message__header-banner__content">
-                                <p>{t("This message failed sender authentication and is likely a forgery. Do not trust it.")}</p>
-                            </div>
-                        </Banner>
-                    )}
-                    {isUnverifiedSender && (
-                        <Banner type="warning" compact fullWidth>
-                            <div className="thread-message__header-banner__content">
-                                <p>{t("This contact's identity could not be verified. Proceed with caution.")}</p>
-                            </div>
-                        </Banner>
-                    )}
-                    {isUnreadable && (
-                        <Banner type="error" compact fullWidth>
-                            <div className="thread-message__header-banner__content">
-                                <p>{t("This message could not be read and cannot be displayed. Its content is still stored and support can retrieve it.")}</p>
-                            </div>
-                        </Banner>
-                    )}
-                    {processingFailed && (
-                        <Banner type="error" compact fullWidth>
-                            <div className="thread-message__header-banner__content">
-                                <p>{t("This message was delivered without our usual safety checks. Please review it with caution.")}</p>
-                            </div>
-                        </Banner>
-                    )}
-                    {(isPossibleSpam || isLikelySpam) && (
-                        <Banner type="warning" compact fullWidth>
-                            <div className="thread-message__header-banner__content">
-                                <p>{isLikelySpam
-                                    ? t("This message is likely spam. Review it with caution.")
-                                    : t("This message may be spam. Review it with caution.")}</p>
-                            </div>
-                        </Banner>
-                    )}
-                </div>
+                {/* Under the fold toggle as the rest of the header, so that a
+                    click on a banner folds or unfolds the message too. */}
+                <ThreadMessageBanners banners={banners} />
                 <div className="thread-message__header-content">
                     <div className="thread-message__header-content-avatar">
+                        {message.is_unread && <span className="thread-message__read-indicator" aria-hidden="true" />}
                         <UserAvatar fullName={message.sender.name || message.sender.email} />
                     </div>
                     <div className="thread-message__header-content-info">
@@ -285,6 +207,7 @@ const ThreadMessageHeader = ({
                                         to={sortedTo}
                                         cc={sortedCc}
                                         bcc={sortedBcc}
+                                        replyTo={message.reply_to}
                                         getDeliveryStatus={getRecipientDeliveryStatus}
                                         getDeliveryActions={getRecipientDeliveryActions}
                                     />

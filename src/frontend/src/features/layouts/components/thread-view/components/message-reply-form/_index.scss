@@ -2,8 +2,9 @@
     border: 1px solid var(--c--contextuals--border--semantic--brand--primary);
     box-shadow: 0 2px 5px var(--c--contextuals--background--semantic--contextual--primary-hover);
     border-radius: 4px;
-    // Sides sized for the message form (see --message-form-gutter).
-    padding: var(--c--globals--spacings--base) var(--message-form-gutter);
+    // Top and sides sized for the message form (see --message-form-gutter).
+    --message-form-gutter-top: var(--c--globals--spacings--base);
+    padding: var(--message-form-gutter-top) var(--message-form-gutter) var(--c--globals--spacings--base);
 
     .message-reply-form-container__body {
         min-width: 0;
@@ -69,7 +70,7 @@
     }
 
     .message-reply-form-container__body {
-        padding: var(--c--globals--spacings--base) var(--message-form-gutter);
+        padding: var(--message-form-gutter-top) var(--message-form-gutter) var(--c--globals--spacings--base);
         // Lift the editor back onto a plain surface so writing stays comfortable
         // while the surrounding chrome carries the "draft" identity.
         background-color: var(--c--contextuals--background--surface--primary);

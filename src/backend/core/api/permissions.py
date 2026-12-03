@@ -1,5 +1,6 @@
 """Permission handlers for the messages core app."""
 
+from django.conf import settings
 from django.core import exceptions
 
 from rest_framework import permissions
@@ -18,6 +19,17 @@ class DenyAll(permissions.BasePermission):
 
     def has_permission(self, request, view):
         return False
+
+
+class IsImportEnabled(permissions.BasePermission):
+    """Denies every import endpoint while ``FEATURE_IMPORT_MESSAGES`` is off.
+
+    The flag also drives the ``import_messages`` abilities that hide the UI,
+    but hiding the UI is not enough: the API must refuse the calls too.
+    """
+
+    def has_permission(self, request, view):
+        return settings.FEATURE_IMPORT_MESSAGES
 
 
 class IsAuthenticated(permissions.BasePermission):
@@ -263,6 +275,30 @@ class IsAllowedToManageThreadAccess(IsAuthenticated):
         return can_manage_thread_access
 
 
+def _user_can_edit_mailbox(user, mailbox_id):
+    """True if ``user`` holds an editor role or above on the mailbox."""
+    return models.MailboxAccess.objects.filter(
+        user=user,
+        mailbox_id=mailbox_id,
+        role__in=enums.MAILBOX_ROLES_CAN_EDIT,
+    ).exists()
+
+
+class IsAllowedToChangeContactSuggestion(IsAuthenticated):
+    """Permission to hide a contact from the recipient suggestions of a
+    mailbox, or to show it again: an editor role or above on that mailbox.
+
+    The mailbox is the one given by ``mailbox_id``, else the one owning the
+    contact: unlike ``HasWriteAccessToMailbox``, it may only be known from
+    the contact. Hiding stands for every user of the mailbox.
+    """
+
+    def has_object_permission(self, request, view, obj):
+        return _user_can_edit_mailbox(
+            request.user, request.query_params.get("mailbox_id") or obj.mailbox_id
+        )
+
+
 class IsMailDomainAdmin(permissions.BasePermission):
     """
     Allows access only to users who have ADMIN MailDomainAccess
@@ -342,12 +378,13 @@ class IsMailboxAdmin(permissions.BasePermission):
         return False
 
     def has_object_permission(self, request, view, obj):
-        # obj is a MailboxAccess instance.
+        # obj is any instance bound to the URL mailbox through a ``mailbox``
+        # FK: a MailboxAccess, or an import run Channel.
         if not request.user or not request.user.is_authenticated:
             return False
 
         if not hasattr(obj, "mailbox") or not obj.mailbox or not obj.mailbox.domain:
-            return False  # MailboxAccess must be linked to a Mailbox with a Domain
+            return False  # The object must be linked to a Mailbox with a Domain
 
         # Ensure the object being acted upon belongs to the mailbox specified in the URL
         mailbox_id_from_url = view.kwargs.get("mailbox_id")
@@ -355,7 +392,7 @@ class IsMailboxAdmin(permissions.BasePermission):
             return False  # Object's mailbox does not match URL mailbox
 
         user = request.user
-        target_mailbox = obj.mailbox  # The mailbox related to the MailboxAccess object
+        target_mailbox = obj.mailbox
 
         # Check 1 : Is user a super user ?
         if user.is_superuser:
@@ -671,8 +708,4 @@ class HasWriteAccessToMailbox(IsAuthenticated):
         if not super().has_permission(request, view):
             return False
 
-        return models.MailboxAccess.objects.filter(
-            user=request.user,
-            mailbox=view.kwargs.get("mailbox_id"),
-            role__in=enums.MAILBOX_ROLES_CAN_EDIT,
-        ).exists()
+        return _user_can_edit_mailbox(request.user, view.kwargs.get("mailbox_id"))

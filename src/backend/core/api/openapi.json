@@ -518,7 +518,7 @@
         "/api/v1.0/contacts/": {
             "get": {
                 "operationId": "contacts_list",
-                "description": "List contacts with optional filtering by mailbox and search query.\nFor a mailbox, it returns all contacts in the mailbox and all contacts\nin the same domain as the mailbox.\n\nQuery parameters:\n- mailbox_id: Optional UUID to filter contacts by mailbox\n- q: Optional search query for name or email (case insensitive)",
+                "description": "List contacts with optional filtering by mailbox and search query.\nFor a mailbox, it returns the contacts the mailbox sent a message to\nand all contacts in the same domain as the mailbox. The contacts hidden\nfrom the suggestions come with ``is_suggested`` false, so that a search\ncan still find them and show them again.\n\nQuery parameters:\n- mailbox_id: Optional UUID to filter contacts by mailbox\n- q: Optional search query for name or email (case insensitive)",
                 "parameters": [
                     {
                         "in": "query",
@@ -553,7 +553,7 @@
                                 "schema": {
                                     "type": "array",
                                     "items": {
-                                        "$ref": "#/components/schemas/Contact"
+                                        "$ref": "#/components/schemas/ContactSuggestion"
                                     }
                                 }
                             }
@@ -591,6 +591,63 @@
                             "application/json": {
                                 "schema": {
                                     "$ref": "#/components/schemas/Contact"
+                                }
+                            }
+                        },
+                        "description": ""
+                    }
+                }
+            },
+            "patch": {
+                "operationId": "contacts_partial_update",
+                "description": "Hide a contact from the recipient suggestions of a mailbox, or show it\nagain. Requires an editor role or above on that mailbox (see\n``IsAllowedToChangeContactSuggestion``).\n\nThe mailbox is the one owning the contact, or the one given by\n``mailbox_id``, which also lists the addresses of its domain. These are\ncontacts of other mailboxes, so the mailbox gets a contact of its own\nfor the address it hides.\n\nHiding stands for every user of the mailbox, and a contact cannot be\ndeleted instead as the messages it sent or received reference it. It\nis suggested again once a message is sent to it.",
+                "parameters": [
+                    {
+                        "in": "path",
+                        "name": "id",
+                        "schema": {
+                            "type": "string"
+                        },
+                        "required": true
+                    },
+                    {
+                        "in": "query",
+                        "name": "mailbox_id",
+                        "schema": {
+                            "type": "string",
+                            "format": "uuid"
+                        },
+                        "description": "Mailbox the contact is suggested to, as listed with the same parameter: needed for an address of its domain."
+                    }
+                ],
+                "tags": [
+                    "contacts"
+                ],
+                "requestBody": {
+                    "content": {
+                        "application/json": {
+                            "schema": {
+                                "$ref": "#/components/schemas/PatchedContactSuggestionUpdateRequest"
+                            }
+                        },
+                        "multipart/form-data": {
+                            "schema": {
+                                "$ref": "#/components/schemas/PatchedContactSuggestionUpdateRequest"
+                            }
+                        }
+                    }
+                },
+                "security": [
+                    {
+                        "cookieAuth": []
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ContactSuggestion"
                                 }
                             }
                         },
@@ -4832,10 +4889,10 @@
                 }
             }
         },
-        "/api/v1.0/maildomains/{maildomain_pk}/mailboxes/": {
+        "/api/v1.0/maildomains/{maildomain_pk}/imports/": {
             "get": {
-                "operationId": "maildomains_mailboxes_list",
-                "description": "List mailboxes, optionally filtered by local part / contact name.",
+                "operationId": "maildomains_imports_list",
+                "description": "List the domain's import runs, most recently active first.",
                 "parameters": [
                     {
                         "in": "path",
@@ -4861,7 +4918,114 @@
                         "schema": {
                             "type": "string"
                         },
-                        "description": "Filter mailboxes whose local part or contact name contains this value (case-insensitive)."
+                        "description": "Filter imports whose mailbox local part, address or contact name contains this value (case-insensitive). The address is only matched by a value holding an `@`."
+                    },
+                    {
+                        "in": "query",
+                        "name": "status",
+                        "schema": {
+                            "type": "array",
+                            "items": {
+                                "type": "string",
+                                "enum": [
+                                    "completed",
+                                    "failed",
+                                    "in_progress"
+                                ]
+                            }
+                        },
+                        "description": "Keep the imports in any of these statuses: `in_progress` (running, or polling for new messages), `failed`, `completed` (finished, or polling paused). Every status when omitted."
+                    }
+                ],
+                "tags": [
+                    "import"
+                ],
+                "security": [
+                    {
+                        "cookieAuth": []
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/PaginatedAdminImportRunList"
+                                }
+                            }
+                        },
+                        "description": ""
+                    }
+                }
+            }
+        },
+        "/api/v1.0/maildomains/{maildomain_pk}/imports/stats/": {
+            "get": {
+                "operationId": "maildomains_imports_stats_retrieve",
+                "description": "Count the domain's import runs in each status, in one query.",
+                "parameters": [
+                    {
+                        "in": "path",
+                        "name": "maildomain_pk",
+                        "schema": {
+                            "type": "string",
+                            "format": "uuid"
+                        },
+                        "required": true
+                    }
+                ],
+                "tags": [
+                    "import"
+                ],
+                "security": [
+                    {
+                        "cookieAuth": []
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/AdminImportStats"
+                                }
+                            }
+                        },
+                        "description": ""
+                    }
+                }
+            }
+        },
+        "/api/v1.0/maildomains/{maildomain_pk}/mailboxes/": {
+            "get": {
+                "operationId": "maildomains_mailboxes_list",
+                "description": "List mailboxes, optionally filtered by address / contact name.",
+                "parameters": [
+                    {
+                        "in": "path",
+                        "name": "maildomain_pk",
+                        "schema": {
+                            "type": "string",
+                            "format": "uuid"
+                        },
+                        "required": true
+                    },
+                    {
+                        "name": "page",
+                        "required": false,
+                        "in": "query",
+                        "description": "A page number within the paginated result set.",
+                        "schema": {
+                            "type": "integer"
+                        }
+                    },
+                    {
+                        "in": "query",
+                        "name": "q",
+                        "schema": {
+                            "type": "string"
+                        },
+                        "description": "Filter mailboxes whose local part, address or contact name contains this value (case-insensitive). The address is only matched by a value holding an `@`."
                     }
                 ],
                 "tags": [
@@ -7905,6 +8069,201 @@
     },
     "components": {
         "schemas": {
+            "AdminImportRun": {
+                "type": "object",
+                "description": "An import run listed among every import of a mail domain.\n\nA domain-wide list mixes mailboxes and launchers, so each row also says\nwhich mailbox it fills and who started it. ``mailbox`` stays the bare id:\nacting on the run goes through ``/mailboxes/{mailbox}/imports/{id}/``.",
+                "properties": {
+                    "id": {
+                        "type": "string",
+                        "format": "uuid",
+                        "readOnly": true,
+                        "description": "primary key for the record as UUID"
+                    },
+                    "name": {
+                        "type": "string",
+                        "readOnly": true,
+                        "description": "Human-readable name for this channel"
+                    },
+                    "mailbox": {
+                        "type": "string",
+                        "format": "uuid",
+                        "description": "Mailbox that receives messages from this channel",
+                        "readOnly": true,
+                        "nullable": true
+                    },
+                    "is_active": {
+                        "type": "boolean",
+                        "readOnly": true,
+                        "title": "Active",
+                        "description": "Uncheck to pause this channel without deleting it."
+                    },
+                    "status": {
+                        "type": "string",
+                        "nullable": true,
+                        "readOnly": true
+                    },
+                    "source_type": {
+                        "type": "string",
+                        "nullable": true,
+                        "readOnly": true
+                    },
+                    "mode": {
+                        "type": "string",
+                        "nullable": true,
+                        "readOnly": true
+                    },
+                    "poll_interval": {
+                        "type": "integer",
+                        "nullable": true,
+                        "readOnly": true
+                    },
+                    "imap_username": {
+                        "type": "string",
+                        "nullable": true,
+                        "readOnly": true
+                    },
+                    "total_messages": {
+                        "type": "integer",
+                        "readOnly": true
+                    },
+                    "success_count": {
+                        "type": "integer",
+                        "readOnly": true
+                    },
+                    "failure_count": {
+                        "type": "integer",
+                        "readOnly": true
+                    },
+                    "failure_reasons": {
+                        "type": "object",
+                        "additionalProperties": {
+                            "type": "integer"
+                        },
+                        "nullable": true,
+                        "readOnly": true
+                    },
+                    "skipped_folders": {
+                        "type": "array",
+                        "items": {
+                            "type": "string"
+                        },
+                        "nullable": true,
+                        "readOnly": true
+                    },
+                    "skipped_folders_count": {
+                        "type": "integer",
+                        "readOnly": true
+                    },
+                    "progress": {
+                        "type": "number",
+                        "format": "double",
+                        "readOnly": true
+                    },
+                    "error": {
+                        "type": "string",
+                        "nullable": true,
+                        "readOnly": true
+                    },
+                    "started_at": {
+                        "type": "string",
+                        "nullable": true,
+                        "readOnly": true
+                    },
+                    "finished_at": {
+                        "type": "string",
+                        "nullable": true,
+                        "readOnly": true
+                    },
+                    "last_used_at": {
+                        "type": "string",
+                        "format": "date-time",
+                        "readOnly": true,
+                        "nullable": true,
+                        "description": "Operational timestamp updated (throttled) whenever the channel is used."
+                    },
+                    "created_at": {
+                        "type": "string",
+                        "format": "date-time",
+                        "readOnly": true,
+                        "title": "Created on",
+                        "description": "date and time at which a record was created"
+                    },
+                    "updated_at": {
+                        "type": "string",
+                        "format": "date-time",
+                        "readOnly": true,
+                        "title": "Updated on",
+                        "description": "date and time at which a record was last updated"
+                    },
+                    "mailbox_details": {
+                        "allOf": [
+                            {
+                                "$ref": "#/components/schemas/MailboxLight"
+                            }
+                        ],
+                        "readOnly": true
+                    },
+                    "created_by": {
+                        "allOf": [
+                            {
+                                "$ref": "#/components/schemas/UserWithoutAbilities"
+                            }
+                        ],
+                        "readOnly": true,
+                        "nullable": true
+                    }
+                },
+                "required": [
+                    "created_at",
+                    "created_by",
+                    "error",
+                    "failure_count",
+                    "failure_reasons",
+                    "finished_at",
+                    "id",
+                    "imap_username",
+                    "is_active",
+                    "last_used_at",
+                    "mailbox",
+                    "mailbox_details",
+                    "mode",
+                    "name",
+                    "poll_interval",
+                    "progress",
+                    "skipped_folders",
+                    "skipped_folders_count",
+                    "source_type",
+                    "started_at",
+                    "status",
+                    "success_count",
+                    "total_messages",
+                    "updated_at"
+                ]
+            },
+            "AdminImportStats": {
+                "type": "object",
+                "description": "How many import runs of a mail domain are in each list status.",
+                "properties": {
+                    "in_progress": {
+                        "type": "integer",
+                        "readOnly": true,
+                        "description": "Imports in progress, but the continuous ones past their first pass: they stay in progress for as long as they are armed."
+                    },
+                    "failed": {
+                        "type": "integer",
+                        "readOnly": true
+                    },
+                    "completed": {
+                        "type": "integer",
+                        "readOnly": true
+                    }
+                },
+                "required": [
+                    "completed",
+                    "failed",
+                    "in_progress"
+                ]
+            },
             "Attachment": {
                 "type": "object",
                 "description": "Serialize attachments.",
@@ -8404,6 +8763,44 @@
                     "id"
                 ]
             },
+            "ContactSuggestion": {
+                "type": "object",
+                "description": "Serialize a contact offered as a recipient suggestion.",
+                "properties": {
+                    "id": {
+                        "type": "string",
+                        "format": "uuid",
+                        "readOnly": true,
+                        "description": "primary key for the record as UUID"
+                    },
+                    "name": {
+                        "type": "string",
+                        "readOnly": true,
+                        "nullable": true
+                    },
+                    "email": {
+                        "type": "string",
+                        "readOnly": true
+                    },
+                    "is_suggested": {
+                        "type": "boolean",
+                        "description": "Tell whether the contact is suggested to the selected mailbox.\n\nA contact listed through the domain of the selected mailbox belongs to\nanother mailbox: whether that one hid it does not matter here.",
+                        "readOnly": true
+                    },
+                    "can_change_suggestion": {
+                        "type": "boolean",
+                        "description": "Tell whether the current user can hide or show this suggestion.\n\nListed for a mailbox, an address of its domain is hidden or shown for\nthat mailbox, as its own contacts are.",
+                        "readOnly": true
+                    }
+                },
+                "required": [
+                    "can_change_suggestion",
+                    "email",
+                    "id",
+                    "is_suggested",
+                    "name"
+                ]
+            },
             "DNSCheckResponse": {
                 "type": "object",
                 "properties": {
@@ -8564,6 +8961,25 @@
                 },
                 "required": [
                     "blob_id"
+                ]
+            },
+            "EmailAddress": {
+                "type": "object",
+                "description": "Serialize a JMAP ``EmailAddress`` read from a message's MIME headers.",
+                "properties": {
+                    "name": {
+                        "type": "string",
+                        "readOnly": true,
+                        "nullable": true
+                    },
+                    "email": {
+                        "type": "string",
+                        "readOnly": true
+                    }
+                },
+                "required": [
+                    "email",
+                    "name"
                 ]
             },
             "FlagEnum": {
@@ -9088,6 +9504,10 @@
                             "manage_mailboxes": {
                                 "type": "boolean",
                                 "description": "Can manage mailboxes"
+                            },
+                            "import_messages": {
+                                "type": "boolean",
+                                "description": "Can import messages into the domain mailboxes"
                             }
                         },
                         "required": [
@@ -9097,7 +9517,8 @@
                             "patch",
                             "delete",
                             "manage_accesses",
-                            "manage_mailboxes"
+                            "manage_mailboxes",
+                            "import_messages"
                         ],
                         "readOnly": true
                     }
@@ -10231,6 +10652,13 @@
                         },
                         "readOnly": true
                     },
+                    "reply_to": {
+                        "type": "array",
+                        "items": {
+                            "$ref": "#/components/schemas/EmailAddress"
+                        },
+                        "readOnly": true
+                    },
                     "sent_at": {
                         "type": "string",
                         "format": "date-time",
@@ -10307,6 +10735,7 @@
                     "is_unread",
                     "mime_id",
                     "parent_id",
+                    "reply_to",
                     "sender",
                     "sender_user",
                     "sent_at",
@@ -10576,6 +11005,37 @@
                 "type": "string",
                 "description": "* `oneshot` - oneshot\n* `continuous` - continuous"
             },
+            "PaginatedAdminImportRunList": {
+                "type": "object",
+                "required": [
+                    "count",
+                    "results"
+                ],
+                "properties": {
+                    "count": {
+                        "type": "integer",
+                        "example": 123
+                    },
+                    "next": {
+                        "type": "string",
+                        "nullable": true,
+                        "format": "uri",
+                        "example": "http://api.example.org/accounts/?page=4"
+                    },
+                    "previous": {
+                        "type": "string",
+                        "nullable": true,
+                        "format": "uri",
+                        "example": "http://api.example.org/accounts/?page=2"
+                    },
+                    "results": {
+                        "type": "array",
+                        "items": {
+                            "$ref": "#/components/schemas/AdminImportRun"
+                        }
+                    }
+                }
+            },
             "PaginatedDriveItemResponse": {
                 "type": "object",
                 "properties": {
@@ -10776,6 +11236,15 @@
                     },
                     "settings": {
                         "description": "Channel-specific configuration settings"
+                    }
+                }
+            },
+            "PatchedContactSuggestionUpdateRequest": {
+                "type": "object",
+                "description": "Validate and apply a change to whether a contact is suggested.",
+                "properties": {
+                    "is_suggested": {
+                        "type": "boolean"
                     }
                 }
             },

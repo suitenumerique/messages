@@ -1,9 +1,10 @@
-import { createContext, PropsWithChildren, useContext, useEffect, useMemo } from "react"
+import { createContext, PropsWithChildren, useContext, useMemo } from "react"
 import { MailDomainAdmin } from "../api/gen/models/mail_domain_admin";
 import { useMaildomainsList, useMaildomainsRetrieve } from "../api/gen";
 import { useParams } from "@tanstack/react-router";
 import { usePagination } from "@gouvfr-lasuite/ui-components";
 import { keepPreviousData } from "@tanstack/react-query";
+import { usePagesCountSync } from "@/hooks/use-pages-count-sync";
 import { useSearchablePagination } from "@/hooks/use-searchable-pagination";
 
 type AdminMailDomainContextType = {
@@ -26,7 +27,7 @@ export const AdminMailDomainProvider = ({ children }: PropsWithChildren) => {
     const routeParams = useParams({ strict: false }) as { maildomainId?: string };
     const { pagination, searchQuery, setSearchQuery } = useSearchablePagination();
     const trimmedQuery = searchQuery.trim();
-    const { data: maildomainsData, isLoading: isLoadingList, error: listError } = useMaildomainsList({
+    const { data: maildomainsData, isLoading: isLoadingList, isPlaceholderData, error: listError } = useMaildomainsList({
         page: pagination.page,
         ...(trimmedQuery ? { q: trimmedQuery } : {}),
     }, {
@@ -45,13 +46,7 @@ export const AdminMailDomainProvider = ({ children }: PropsWithChildren) => {
         setSearchQuery,
     }), [selectedMaildomainData, maildomainsData, isLoadingList, isLoadingItem, listError, itemError, pagination, searchQuery, setSearchQuery]);
 
-    useEffect(() => {
-        if (maildomainsData?.data.count !== undefined) {
-            pagination.setPagesCount(
-                Math.max(1, Math.ceil(maildomainsData.data.count / pagination.pageSize))
-            );
-        }
-    }, [maildomainsData?.data.count, pagination.pageSize, pagination.setPagesCount]);
+    usePagesCountSync(pagination, isPlaceholderData ? undefined : maildomainsData?.data.count);
 
     return (
         <AdminMailDomainContext.Provider value={context}>{children}</AdminMailDomainContext.Provider>

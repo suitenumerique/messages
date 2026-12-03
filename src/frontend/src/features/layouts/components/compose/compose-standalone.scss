@@ -4,6 +4,10 @@
     flex-direction: column;
     height: 100dvh;
     background-color: var(--c--contextuals--background--surface--primary);
+    // Width the draft column below is centered in (cqi), and the form
+    // gutter as the other hosts get it, before the column widens it.
+    container-type: inline-size;
+    --compose-standalone-gutter: var(--message-form-gutter);
 }
 
 .compose-standalone__header {
@@ -18,11 +22,13 @@
     flex: 1;
     min-height: 0;
     overflow-y: auto;
-    // Sides sized for the message form (see --message-form-gutter).
-    padding: var(--c--globals--spacings--base) var(--message-form-gutter);
-    max-width: 960px;
-    width: 100%;
-    margin: 0 auto;
+    // A full-width scroller, so that the scrollbar and the wheel reach the
+    // window edges. The 960px draft column is drawn by the gutter, through
+    // which the form's banners bleed to those edges (see
+    // --message-form-gutter).
+    --message-form-gutter: calc(var(--compose-standalone-gutter) + max(0px, (100cqi - 960px) / 2));
+    --message-form-gutter-top: var(--c--globals--spacings--base);
+    padding: var(--message-form-gutter-top) var(--message-form-gutter) var(--c--globals--spacings--base);
     box-sizing: border-box;
 }
 

@@ -8,6 +8,7 @@ from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric import rsa
 from dkim import DKIM
 from dkim import sign as dkim_sign
+from dkim.canonicalization import CanonicalizationPolicy
 
 from core.enums import DKIMAlgorithmChoices
 from core.mda.addresses import ascii_lower
@@ -117,6 +118,23 @@ def sign_message_dkim(raw_mime_message: bytes, maildomain) -> bytes | None:
         return None
 
 
+def _covers_whole_body(dkim_obj: DKIM) -> bool:
+    """Tell if the verified signature covers every byte of the body.
+
+    With a body length tag, ``l=``, the signature covers only the first
+    bytes of the canonicalized body. Anyone can add unsigned content after
+    them, and the signature still passes. A signature with ``l=`` is
+    authentic only when ``l=`` is the length of the whole canonicalized
+    body.
+    """
+    fields = dkim_obj.signature_fields
+    length = fields.get(b"l")
+    if length is None:
+        return True
+    policy = CanonicalizationPolicy.from_c_value(fields.get(b"c", b"simple/simple"))
+    return int(length) == len(policy.canonicalize_body(dkim_obj.body))
+
+
 def verify_message_dkim(raw_mime_message: bytes) -> str | None:
     """Verify a DKIM signature on a raw MIME message using public DNS.
 
@@ -178,6 +196,8 @@ def verify_message_dkim(raw_mime_message: bytes) -> str | None:
         # records it on ``self.domain``.
         dkim_obj = DKIM(raw_mime_message)
         if not dkim_obj.verify(dnsfunc=get_dns_txt):
+            return None
+        if not _covers_whole_body(dkim_obj):
             return None
         signing_domain = dkim_obj.domain
         if not signing_domain:

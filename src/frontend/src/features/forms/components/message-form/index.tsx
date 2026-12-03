@@ -2,12 +2,13 @@ import { IconType, Spinner } from "@gouvfr-lasuite/ui-components";
 import { Button, useModals } from "@gouvfr-lasuite/ui-components";
 import { Tooltip } from "@/features/ui/components/tooltip";
 import { clsx } from "clsx";
-import { useEffect, useMemo, useState, useRef, forwardRef, useImperativeHandle } from "react";
+import { useCallback, useEffect, useMemo, useState, useRef, forwardRef, useImperativeHandle } from "react";
 import { FormProvider, useForm, useWatch } from "react-hook-form";
 import { useTranslation } from "react-i18next";
 import z from "zod";
 import { zodResolver } from "@hookform/resolvers/zod";
-import { Attachment, DraftMessageRequestRequest, draftCreateResponse200, Mailbox, Message, sendCreateResponse200, Thread, useDraftCreate, useDraftUpdate2, useMessagesDestroy, useSendCreate, ThreadAccessRoleChoices } from "@/features/api/gen";
+import { Attachment, DraftMessageRequestRequest, draftCreateResponse200, getContactsListQueryKey, Mailbox, Message, sendCreateResponse200, Thread, useDraftCreate, useDraftUpdate2, useMessagesDestroy, useSendCreate, ThreadAccessRoleChoices } from "@/features/api/gen";
+import { useQueryClient } from "@tanstack/react-query";
 import { MessageComposer, MessageComposerHandle, QuoteType } from "@/features/forms/components/message-composer";
 import { useMailboxContext } from "@/features/providers/mailbox";
 import MailHelper, { SUBJECT_MAX_LENGTH, UNICODE_EMAIL_REGEX } from "@/features/utils/mail-helper";
@@ -20,6 +21,7 @@ import { useDropzone } from "react-dropzone";
 import { AttachmentBucket, AttachmentUploader } from "./attachment-uploader";
 import { DropZone } from "./dropzone";
 import { RhfContactComboBox } from "../react-hook-form/rhf-contact-combobox";
+import { isComboBoxChipDrag } from "../combobox";
 import useAbility, { Abilities } from "@/hooks/use-ability";
 import i18n from "@/features/i18n/initI18n";
 import { DropdownButton } from "@/features/ui/components/dropdown-button";
@@ -32,6 +34,7 @@ import { DriveAttachmentPicker, DriveFile } from "./drive-attachment-picker";
 import { useAttachments } from "@/features/forms/hooks/use-attachments";
 import { MessageComposerHelper } from "@/features/utils/composer-helper";
 import { Icon } from "@/features/ui/components/icon";
+import { Banner } from "@/features/ui/components/banner";
 import { AttachFile, Send, Trash, Warning } from "@gouvfr-lasuite/ui-components/icons";
 
 export type MessageFormMode = "new" | "reply" | "reply_all" | "forward";
@@ -132,6 +135,9 @@ export type MessageFormHandle = {
 };
 
 const DRAFT_TOAST_ID = "MESSAGE_FORM_DRAFT_TOAST";
+// Shared by the recipient fields of every composer: a recipient can be
+// dragged from one field to another, also of another composer.
+const RECIPIENTS_DRAG_GROUP = "recipients";
 
 export const MessageForm = forwardRef<MessageFormHandle, MessageFormProps>(({
     parentMessage,
@@ -162,6 +168,7 @@ export const MessageForm = forwardRef<MessageFormHandle, MessageFormProps>(({
       selectedMailbox,
       selectedThread,
       mailboxes,
+      messages,
       removeMessages,
       patchMessages,
       invalidateMailbox,
@@ -240,6 +247,7 @@ export const MessageForm = forwardRef<MessageFormHandle, MessageFormProps>(({
         effectiveMailbox?.email;
     const hideFromField = defaultSenderId && availableMailboxes.length === 1;
     const { addQueuedMessage } = useSentBox();
+    const queryClient = useQueryClient();
 
     const getMailboxOptions = () => {
         return availableMailboxes.map((mailbox) => ({
@@ -248,22 +256,24 @@ export const MessageForm = forwardRef<MessageFormHandle, MessageFormProps>(({
         }));
     }
 
+    const isReplySender = useCallback(
+        (email: string) => !!replySenderEmail && MailHelper.isSameAddress(email, replySenderEmail),
+        [replySenderEmail]
+    );
+
     const toRecipients = useMemo(() => {
         if (draft) return draft.to.map(({ contact }) => contact.email);
         if (!mode.startsWith("reply") || !parentMessage) return [];
 
         if (mode === "reply_all") {
-            return [...new Set([
-                { contact: { email: parentMessage.sender.email } },
-                ...parentMessage.to
-            ]
-                .filter(({ contact }) => contact.email !== replySenderEmail)
-                .map(({ contact }) => contact.email)
-            )]
+            return MailHelper.uniqueAddresses([
+                ...MailHelper.getReplyAddresses(parentMessage, replySenderEmail),
+                ...parentMessage.to.map(({ contact }) => contact.email)
+            ].filter((email) => !isReplySender(email)));
         }
         // If the sender is replying to himself, we can consider that it prefers
         // to reply to the message recipient.
-        if (parentMessage.sender.email === replySenderEmail) {
+        if (isReplySender(parentMessage.sender.email)) {
             if (parentMessage.to.length > 0) {
                 return parentMessage.to.map(({ contact }) => contact.email);
             }
@@ -274,18 +284,23 @@ export const MessageForm = forwardRef<MessageFormHandle, MessageFormProps>(({
                 return parentMessage.bcc.map(({ contact }) => contact.email);
             }
         }
-        return [parentMessage.sender.email];
-    }, [parentMessage, mode, replySenderEmail]);
+        return MailHelper.getReplyAddresses(parentMessage, replySenderEmail);
+    }, [parentMessage, mode, draft, replySenderEmail, isReplySender]);
 
     const ccRecipients = useMemo(() => {
         if (draft) return draft.cc.map(({ contact }) => contact.email);
         if (mode === "reply_all" && parentMessage) {
-            return parentMessage.cc
-                .filter(({ contact }) => contact.email !== replySenderEmail)
-                .map(({ contact }) => contact.email);
+            // A mailing list often stands both in the Reply-To, hence in To,
+            // and in the Cc.
+            return MailHelper.dedupeRecipients({
+                to: toRecipients,
+                cc: parentMessage.cc
+                    .map(({ contact }) => contact.email)
+                    .filter((email) => !isReplySender(email)),
+            }).cc;
         }
         return [];
-    }, [parentMessage, mode, draft, replySenderEmail]);
+    }, [parentMessage, mode, draft, isReplySender, toRecipients]);
 
     const [showCCField, setShowCCField] = useState(ccRecipients.length > 0);
     const [showBCCField, setShowBCCField] = useState((draftMessage?.bcc?.length ?? 0) > 0);
@@ -335,6 +350,10 @@ export const MessageForm = forwardRef<MessageFormHandle, MessageFormProps>(({
         shouldFocusError: false,
         defaultValues: formDefaultValues,
     });
+
+    // The hidden "cc" and "bcc" fields a recipient drag opened, to close
+    // again if left empty.
+    const revealedByChipDragRef = useRef(new Set<"cc" | "bcc">());
 
     const currentToRecipients = useWatch({
         control: form.control,
@@ -459,6 +478,46 @@ export const MessageForm = forwardRef<MessageFormHandle, MessageFormProps>(({
         return [...errorItems, ...getRecipientWarnings(recipients)];
     };
 
+    // The message being answered. An inline draft of the thread view comes
+    // without it, so it is looked up among the messages of the thread.
+    const repliedMessage = useMemo(() => {
+        if (mode === "forward") return undefined;
+        if (parentMessage) return parentMessage;
+        if (!draft?.parent_id) return undefined;
+        return messages?.find((message) => message.id === draft.parent_id);
+    }, [mode, parentMessage, draft?.parent_id, messages]);
+    // Only an unverified sender gets a warning: replying to the Reply-To an
+    // authenticated domain chose is the daily case of contact forms and
+    // mailing lists, and a warning on each of them would soon go unread.
+    const suspiciousReplyToAddresses = useMemo(
+        () => repliedMessage ? MailHelper.getSuspiciousReplyToAddresses(repliedMessage).map(({ email }) => email) : [],
+        [repliedMessage]
+    );
+    const isSuspiciousReplyToAddress = (email: string) =>
+        suspiciousReplyToAddresses.some((address) => MailHelper.isSameAddress(address, email));
+    const suspiciousReplyToRecipients = MailHelper.uniqueAddresses(allRecipients.filter(isSuspiciousReplyToAddress));
+    const showReplyToWarning = suspiciousReplyToRecipients.length > 0;
+    // Also marks the chip, so the address the banner warns about stands out
+    // among the recipients.
+    const getRecipientChipWarning = (email: string): string | undefined => {
+        if (isSuspiciousReplyToAddress(email)) return t("Reply address requested by the message, not the sender's.");
+        return getRecipientWarning(email);
+    };
+    const replyToSenderInstead = () => {
+        if (!repliedMessage) return;
+        const senderEmail = repliedMessage.sender.email;
+        (["to", "cc", "bcc"] as const).forEach((name) => {
+            const recipients = form.getValues(name) ?? [];
+            const kept = recipients.filter((email) => !isSuspiciousReplyToAddress(email));
+            if (kept.length !== recipients.length) form.setValue(name, kept, { shouldDirty: true });
+        });
+        const { to, cc = [], bcc = [] } = form.getValues();
+        if (![...to, ...cc, ...bcc].some((email) => MailHelper.isSameAddress(email, senderEmail))) {
+            form.setValue("to", [senderEmail, ...to], { shouldDirty: true });
+        }
+        void saveDraftRef.current();
+    };
+
     // Everything the user should reconsider before the message leaves,
     // asked once in a single confirmation.
     const getSendWarnings = (data: MessageFormValues): string[] => {
@@ -498,6 +557,10 @@ export const MessageForm = forwardRef<MessageFormHandle, MessageFormProps>(({
                     );
                 }
                 addQueuedMessage(data.task_id);
+                // Its recipients are now suggested, whatever mailbox sent it.
+                // Not refetched right away: this composer is about to close,
+                // the next one will refetch the stale list when it mounts.
+                queryClient.invalidateQueries({ queryKey: getContactsListQueryKey(), refetchType: "none" });
                 onSuccess?.();
             }
         }
@@ -1089,6 +1152,43 @@ export const MessageForm = forwardRef<MessageFormHandle, MessageFormProps>(({
         }
     }, [showBCCField])
 
+    // A recipient drag, from this composer or another, opens the hidden
+    // "cc" and "bcc" fields to be dropped in. A frame later, as Chrome
+    // cancels a drag whose start changes the page around it.
+    useEffect(() => {
+        if (!canWriteMessages) return;
+        const onDragStart = (event: DragEvent) => {
+            if (!isComboBoxChipDrag(event, RECIPIENTS_DRAG_GROUP)) return;
+            const revealed = revealedByChipDragRef.current;
+            if (!showCCField) revealed.add("cc");
+            if (!showBCCField) revealed.add("bcc");
+            requestAnimationFrame(() => {
+                if (revealed.has("cc")) setShowCCField(true);
+                if (revealed.has("bcc")) setShowBCCField(true);
+            });
+        };
+        document.addEventListener("dragstart", onDragStart);
+        return () => document.removeEventListener("dragstart", onDragStart);
+    }, [canWriteMessages, showCCField, showBCCField]);
+
+    // A field the drag opened closes again once it ends, if left empty: after
+    // the field the chip landed in reported its new value.
+    useEffect(() => {
+        const onDragEnd = () => {
+            const revealed = Array.from(revealedByChipDragRef.current);
+            revealedByChipDragRef.current.clear();
+            if (revealed.length === 0) return;
+            setTimeout(() => {
+                revealed.forEach((field) => {
+                    if ((form.getValues(field) ?? []).length > 0) return;
+                    (field === "cc" ? setShowCCField : setShowBCCField)(false);
+                });
+            });
+        };
+        document.addEventListener("dragend", onDragEnd);
+        return () => document.removeEventListener("dragend", onDragEnd);
+    }, [form]);
+
     useEffect(() => {
         localStorage.setItem(PREFER_SEND_MODE_KEY, preferredSendMode);
     }, [preferredSendMode])
@@ -1146,6 +1246,26 @@ export const MessageForm = forwardRef<MessageFormHandle, MessageFormProps>(({
                         <input {...formDropzone.getInputProps()} aria-hidden={true} />
                     </>
                 )}
+                {showReplyToWarning && (
+                    <div className="message-form__banners">
+                        <Banner
+                            type="warning"
+                            compact
+                            actions={canWriteMessages ? [{
+                                label: t("Reply to the sender instead"),
+                                // Inside the form: the default "submit" type would send the message.
+                                type: "button",
+                                onClick: replyToSenderInstead,
+                            }] : undefined}
+                        >
+                            <p>
+                                {t("The sender could not be verified and gave another address for replies. Make sure you trust this address before sending.", {
+                                    count: suspiciousReplyToRecipients.length,
+                                })}
+                            </p>
+                        </Banner>
+                    </div>
+                )}
                 <div className={clsx("form-field-row", { 'form-field-row--hidden': hideFromField })}>
                     <RhfSelect
                         name="from"
@@ -1170,7 +1290,9 @@ export const MessageForm = forwardRef<MessageFormHandle, MessageFormProps>(({
                 </span>
                 <div className="form-field-row">
                     <RhfContactComboBox
+                        mailbox={currentSender}
                         name="to"
+                        dragGroup={RECIPIENTS_DRAG_GROUP}
                         label={t("To")}
                         variant="inline"
                         autoFocus={mode === "forward"}
@@ -1178,7 +1300,7 @@ export const MessageForm = forwardRef<MessageFormHandle, MessageFormProps>(({
                         textItems={[...getRecipientLimitItems(currentToRecipients), ...getRecipientTextItems("to", currentToRecipients)]}
                         state={getRecipientLimitState(currentToRecipients)}
                         warning={getRecipientWarnings(currentToRecipients).length > 0}
-                        getItemWarning={getRecipientWarning}
+                        getItemWarning={getRecipientChipWarning}
                         disabled={!canWriteMessages}
                         actions={
                             <div className="form-field-options">
@@ -1194,14 +1316,16 @@ export const MessageForm = forwardRef<MessageFormHandle, MessageFormProps>(({
                 {showCCField && (
                     <div className="form-field-row">
                         <RhfContactComboBox
+                            mailbox={currentSender}
                             name="cc"
+                            dragGroup={RECIPIENTS_DRAG_GROUP}
                             label={t("Cc")}
                             variant="inline"
                             text={form.formState.errors.cc && !Array.isArray(form.formState.errors.cc) ? t(form.formState.errors.cc.message as string) : undefined}
                             textItems={[...getRecipientLimitItems(currentCcRecipients), ...getRecipientTextItems("cc", currentCcRecipients)]}
                             state={getRecipientLimitState(currentCcRecipients)}
                             warning={getRecipientWarnings(currentCcRecipients).length > 0}
-                            getItemWarning={getRecipientWarning}
+                            getItemWarning={getRecipientChipWarning}
                             disabled={!canWriteMessages}
                             fullWidth
                             clearable
@@ -1212,14 +1336,16 @@ export const MessageForm = forwardRef<MessageFormHandle, MessageFormProps>(({
                 {showBCCField && (
                     <div className="form-field-row">
                         <RhfContactComboBox
+                            mailbox={currentSender}
                             name="bcc"
+                            dragGroup={RECIPIENTS_DRAG_GROUP}
                             label={t("Bcc")}
                             variant="inline"
                             text={form.formState.errors.bcc && !Array.isArray(form.formState.errors.bcc) ? t(form.formState.errors.bcc.message as string) : undefined}
                             textItems={[...getRecipientLimitItems(currentBccRecipients), ...getRecipientTextItems("bcc", currentBccRecipients)]}
                             state={getRecipientLimitState(currentBccRecipients)}
                             warning={getRecipientWarnings(currentBccRecipients).length > 0}
-                            getItemWarning={getRecipientWarning}
+                            getItemWarning={getRecipientChipWarning}
                             disabled={!canWriteMessages}
                             fullWidth
                             clearable

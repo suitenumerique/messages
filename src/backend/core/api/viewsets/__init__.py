@@ -108,3 +108,21 @@ class Pagination(drf.pagination.PageNumberPagination):
     ordering = "-created_on"
     max_page_size = 200
     page_size_query_param = "page_size"
+
+
+class LastPageFallbackPagination(drf.pagination.PageNumberPagination):
+    """Page-number pagination serving the last page for a page past the end.
+
+    A list whose rows leave it while a client polls one of its pages (rows
+    filtered on a status they move out of) shrinks under that client. Its
+    page may vanish between two polls: the client then gets the last page,
+    and the ``count`` to move back to it, instead of a 404.
+    """
+
+    def get_page_number(self, request, paginator):
+        page_number = super().get_page_number(request, paginator)
+        try:
+            return min(int(page_number), paginator.num_pages)
+        except ValueError:
+            # Left to the paginator, which rejects it as an invalid page.
+            return page_number

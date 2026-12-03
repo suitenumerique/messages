@@ -4,13 +4,15 @@ import { Button, ButtonProps } from "@gouvfr-lasuite/ui-components";
 import clsx from "clsx";
 import { useId } from "react";
 
-type BannerAction = Omit<ButtonProps, 'fullWidth' | 'size' | 'iconPosition'> & {
+export type BannerAction = Omit<ButtonProps, 'fullWidth' | 'size' | 'iconPosition'> & {
     label: string;
 }
 
-type BannerProps = {
+export type BannerType = "info" | "error" | "warning" | "neutral";
+
+export type BannerProps = {
     children: React.ReactNode;
-    type: "info" | "error" | "warning" | "neutral";
+    type: BannerType;
     icon?: React.ReactNode;
     compact?: boolean;
     fullWidth?: boolean;

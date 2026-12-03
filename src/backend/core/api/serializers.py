@@ -13,6 +13,7 @@ from django.core.exceptions import ValidationError as DjangoValidationError
 from django.db import connection, transaction
 from django.db.models import Count, Max, Q
 from django.middleware.csrf import get_token
+from django.utils import timezone
 
 from drf_spectacular.utils import PolymorphicProxySerializer, extend_schema_field
 from rest_framework import serializers
@@ -890,6 +891,80 @@ class ContactSerializer(serializers.ModelSerializer):
         fields = ["id", "name", "email"]
 
 
+class ContactSuggestionSerializer(ContactSerializer):
+    """Serialize a contact offered as a recipient suggestion."""
+
+    is_suggested = serializers.SerializerMethodField()
+    can_change_suggestion = serializers.SerializerMethodField()
+
+    def get_is_suggested(self, obj) -> bool:
+        """Tell whether the contact is suggested to the selected mailbox.
+
+        A contact listed through the domain of the selected mailbox belongs to
+        another mailbox: whether that one hid it does not matter here.
+        """
+        selected_mailbox_id = self.context.get("selected_mailbox_id")
+        if selected_mailbox_id and obj.mailbox_id != selected_mailbox_id:
+            return True
+        return obj.is_suggested
+
+    def get_can_change_suggestion(self, obj) -> bool:
+        """Tell whether the current user can hide or show this suggestion.
+
+        Listed for a mailbox, an address of its domain is hidden or shown for
+        that mailbox, as its own contacts are.
+        """
+        mailbox_id = self.context.get("selected_mailbox_id") or obj.mailbox_id
+        return mailbox_id in self.context["editable_mailbox_ids"]
+
+    class Meta(ContactSerializer.Meta):
+        fields = [
+            *ContactSerializer.Meta.fields,
+            "is_suggested",
+            "can_change_suggestion",
+        ]
+        read_only_fields = fields
+
+
+class ContactSuggestionUpdateSerializer(serializers.Serializer):
+    """Validate and apply a change to whether a contact is suggested."""
+
+    is_suggested = serializers.BooleanField()
+
+    def create(self, validated_data):
+        """Do not allow creating instances from this serializer."""
+        raise RuntimeError(f"{self.__class__.__name__} does not support create method")
+
+    def update(self, instance, validated_data):
+        """Store the flag without going through ``save()``.
+
+        Its full_clean() would reject a contact stored before the address
+        validator tightened, and these are precisely the ones a user wants to
+        get rid of.
+        """
+        if "is_suggested" in validated_data:
+            instance.is_suggested = validated_data["is_suggested"]
+            models.Contact.objects.filter(pk=instance.pk).update(
+                is_suggested=instance.is_suggested, updated_at=timezone.now()
+            )
+        return instance
+
+
+class EmailAddressSerializer(serializers.Serializer):
+    """Serialize a JMAP ``EmailAddress`` read from a message's MIME headers."""
+
+    name = serializers.CharField(read_only=True, allow_null=True)
+    email = serializers.CharField(read_only=True)
+
+    def create(self, validated_data):
+        """Do not allow creating instances from this serializer."""
+        raise RuntimeError(f"{self.__class__.__name__} does not support create method")
+
+    def update(self, instance, validated_data):
+        """Do not allow updating instances from this serializer."""
+        raise RuntimeError(f"{self.__class__.__name__} does not support update method")
+
+
 class BlobSerializer(serializers.ModelSerializer):
     """Serialize blobs."""
 
@@ -1331,6 +1406,7 @@ class MessageSerializer(serializers.ModelSerializer):
     to = serializers.SerializerMethodField(read_only=True)
     cc = serializers.SerializerMethodField(read_only=True)
     bcc = serializers.SerializerMethodField(read_only=True)
+    reply_to = serializers.SerializerMethodField(read_only=True)
 
     sender = ContactSerializer(read_only=True)  # Sender contact info
     sender_user = MessageSenderUserSerializer(read_only=True, allow_null=True)
@@ -1482,6 +1558,20 @@ class MessageSerializer(serializers.ModelSerializer):
 
         return []
 
+    @extend_schema_field(EmailAddressSerializer(many=True))
+    def get_reply_to(self, instance):
+        """Return the 'Reply-To' addresses, where the sender asks replies to go.
+
+        Read from the MIME rather than stored as recipients: the message was
+        never delivered to them. Drafts have no MIME and yield ``[]``.
+        """
+        addresses = instance.get_parsed_field("replyTo") or []
+        return [
+            {"name": address.get("name"), "email": address["email"]}
+            for address in addresses
+            if address.get("email")
+        ]
+
     class Meta:
         model = models.Message
         fields = [
@@ -1500,6 +1590,7 @@ class MessageSerializer(serializers.ModelSerializer):
             "to",
             "cc",
             "bcc",
+            "reply_to",
             "sent_at",
             "is_sender",
             "is_draft",
@@ -2415,8 +2506,9 @@ class ImportRunSerializer(serializers.ModelSerializer):
     @staticmethod
     def _run(obj):
         # One Redis read per serialized object, not one per field: the imports
-        # list is polled every 1-2s by the grid and the header indicator while
-        # a run is live, so the ~11 method fields must share one merged_state.
+        # lists are polled by the grids and the header indicator while a run
+        # is live (every few seconds as it starts), so the ~11 method fields
+        # must share one merged_state.
         # Stashed on the row instance (not the serializer) because ``many=True``
         # reuses a single child serializer for every row.
         cached = getattr(obj, "_merged_import_state", None)
@@ -2527,6 +2619,38 @@ class ImportRunSerializer(serializers.ModelSerializer):
     def get_finished_at(self, obj):
         """ISO timestamp the run finished, or ``None``."""
         return self._run(obj).get("finished_at")
+
+
+class AdminImportRunSerializer(ImportRunSerializer):
+    """An import run listed among every import of a mail domain.
+
+    A domain-wide list mixes mailboxes and launchers, so each row also says
+    which mailbox it fills and who started it. ``mailbox`` stays the bare id:
+    acting on the run goes through ``/mailboxes/{mailbox}/imports/{id}/``.
+    """
+
+    mailbox_details = MailboxLightSerializer(source="mailbox", read_only=True)
+    created_by = UserWithoutAbilitiesSerializer(
+        source="user", read_only=True, allow_null=True
+    )
+
+    class Meta(ImportRunSerializer.Meta):
+        fields = [*ImportRunSerializer.Meta.fields, "mailbox_details", "created_by"]
+        read_only_fields = fields
+
+
+class AdminImportStatsSerializer(serializers.Serializer):  # pylint: disable=abstract-method
+    """How many import runs of a mail domain are in each list status."""
+
+    in_progress = serializers.IntegerField(
+        read_only=True,
+        help_text=(
+            "Imports in progress, but the continuous ones past their first "
+            "pass: they stay in progress for as long as they are armed."
+        ),
+    )
+    failed = serializers.IntegerField(read_only=True)
+    completed = serializers.IntegerField(read_only=True)
 
 
 class ImportUpdateSerializer(serializers.Serializer):  # pylint: disable=abstract-method
