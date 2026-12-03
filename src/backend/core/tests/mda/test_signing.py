@@ -3,6 +3,7 @@
 from unittest.mock import Mock, patch
 
 import pytest
+from dkim import sign as dkim_sign
 from dkim import verify as dkim_verify
 
 from core.enums import DKIMAlgorithmChoices
@@ -110,6 +111,47 @@ def test_verify_message_dkim_returns_signing_domain():
     answer.strings = [f"v=DKIM1; k=rsa; p={public_key_str}".encode()]
     with patch("core.mda.signing.dns.resolver.resolve", return_value=[answer]):
         assert verify_message_dkim(full_message_signed) == "example.com"
+
+
+LENGTH_SIGNED = (
+    b"From: test@example.com\r\nTo: recipient@other.com\r\n"
+    b"Subject: Hello\r\nContent-Type: text/plain\r\n\r\nHello\r\n"
+)
+
+
+def _verify_with_body_length(message):
+    """Sign ``LENGTH_SIGNED`` with l=, then verify it on ``message``."""
+    private_key, public_key = generate_dkim_key(key_size=1024)
+    signature = dkim_sign(
+        LENGTH_SIGNED,
+        b"testselector",
+        b"example.com",
+        private_key.encode(),
+        include_headers=[b"from", b"to", b"subject"],
+        length=True,
+    )
+    answer = Mock()
+    answer.strings = [f"v=DKIM1; k=rsa; p={public_key}".encode()]
+    with patch("core.mda.signing.dns.resolver.resolve", return_value=[answer]):
+        return verify_message_dkim(signature + message)
+
+
+def test_verify_message_dkim_accepts_a_body_length_of_the_whole_body():
+    """A signature with l= proves the body when l= covers all of it."""
+    assert _verify_with_body_length(LENGTH_SIGNED) == "example.com"
+
+
+def test_verify_message_dkim_rejects_content_after_the_body_length():
+    """A signature with l= does not prove the parts after the signed bytes."""
+    # Content-Type is not signed, so a third party can change it.
+    forged = LENGTH_SIGNED.replace(
+        b"Content-Type: text/plain",
+        b'Content-Type: multipart/mixed; boundary="added"',
+    ) + (
+        b"--added\r\nContent-Type: text/calendar\r\n\r\n"
+        b"BEGIN:VCALENDAR\r\nMETHOD:REPLY\r\nEND:VCALENDAR\r\n--added--\r\n"
+    )
+    assert _verify_with_body_length(forged) is None
 
 
 @pytest.mark.django_db
