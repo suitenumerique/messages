@@ -1,6 +1,7 @@
 import { Attachment, Message } from "@/features/api/gen/models";
 import { MessageFormMode } from "@/features/forms/components/message-form";
 import { BodyPart } from "./renderers";
+import { ThreadMessageBannerItem } from "./thread-message-banners";
 
 /**
  * What was reported as spam, which disables a message's links and attachments.
@@ -17,6 +18,7 @@ export type ThreadMessageProps = {
 
 export type ThreadMessageHeaderProps = {
     message: Message;
+    banners: readonly ThreadMessageBannerItem[];
     draftMessage?: Message;
     isLatest: boolean;
     isFolded: boolean;

@@ -5,7 +5,6 @@ import { IconType, Spinner, useResponsive } from "@gouvfr-lasuite/ui-components"
 import { Icon } from "@/features/ui/components/icon";
 import { useMailboxContext } from "@/features/providers/mailbox";
 import { useConfig } from "@/features/providers/config";
-import { Banner } from "@/features/ui/components/banner";
 import { MessageDeliveryStatusChoices } from "@/features/api/gen/models";
 import { useMessagesDeliveryStatusesPartialUpdate } from "@/features/api/gen/messages/messages";
 import { MessageFormMode } from "@/features/forms/components/message-form";
@@ -20,6 +19,8 @@ import MessageReplyForm from "../message-reply-form";
 import { ComposeDraftPlaceholder } from "../compose-draft-placeholder";
 import ThreadMessageHeader from "./thread-message-header";
 import ThreadMessageFooter from "./thread-message-footer";
+import { sortBannersBySeverity, ThreadMessageBannerItem } from "./thread-message-banners";
+import { useMessageStateBanners } from "./use-message-state-banners";
 import { CalendarInvite } from "../calendar-invite";
 import { SpamReport, ThreadMessageProps } from "./types";
 import { BodyPart } from "./renderers";
@@ -289,6 +290,52 @@ export const ThreadMessage = forwardRef<HTMLSpanElement, ThreadMessageProps>(
             });
         }, [message.id, updateDeliveryStatus, invalidateMailbox, invalidateThreadsStats]);
 
+        const deliveryBanners: ThreadMessageBannerItem[] = [];
+        if (deliveryStatus === 'failed') {
+            deliveryBanners.push({
+                key: "delivery-failed",
+                type: "error",
+                icon: <Icon name="error" type={IconType.OUTLINED} />,
+                actions: canUpdateDeliveryStatus ? [
+                    ...(canRetry ? [{
+                        label: t('Retry'),
+                        onClick: handleRetryFailures,
+                        color: "error" as const,
+                        variant: "secondary" as const,
+                    }] : []),
+                    {
+                        label: t('Cancel those sendings'),
+                        onClick: handleDismissFailures,
+                        color: "error",
+                        variant: "secondary",
+                    }
+                ] : undefined,
+                children: <p>{t('Some recipients have not received this message!')}</p>,
+            });
+        }
+        if (deliveryStatus === 'retry') {
+            deliveryBanners.push({
+                key: "delivery-retry",
+                type: "warning",
+                icon: <Icon name="update" type={IconType.OUTLINED} />,
+                // Only offer cancellation when there are recipients the
+                // backend can actually transition (retry). A message still
+                // being sent has pending recipients (delivery_status null),
+                // which the banner reports but which cannot be cancelled —
+                // showing the button there would POST an empty payload.
+                actions: canUpdateDeliveryStatus && retryRecipients.length > 0 ? [
+                    {
+                        label: t('Cancel those sendings'),
+                        onClick: handleCancelRetries,
+                        variant: "secondary",
+                    }
+                ] : undefined,
+                children: <p>{t('This message has not yet been delivered to all recipients.')}</p>,
+            });
+        }
+        const messageStateBanners = useMessageStateBanners(message);
+        const banners = renderAsComposeOnly ? [] : sortBannersBySeverity([...deliveryBanners, ...messageStateBanners]);
+
         // Effects
         // On desktop an existing draft is ready to edit as soon as the thread
         // opens, like a reply session the user would have started. Mobile
@@ -360,63 +407,16 @@ export const ThreadMessage = forwardRef<HTMLSpanElement, ThreadMessageProps>(
                 className={clsx("thread-message", {
                     "thread-message--folded": isFolded || !isMessageReady,
                     "thread-message--sender": message.is_sender,
-                    "thread-message--delivery-failed": deliveryStatus === 'failed',
-                    "thread-message--delivery-retry": deliveryStatus === 'retry',
                     "thread-message--compose": renderAsComposeOnly,
-                })}
+                }, banners.length > 0 && `thread-message--framed-${banners[0].type}`)}
                 data-unread={message.is_unread}
-                data-trashed={message.is_trashed}
                 {...props}
             >
                 {!renderAsComposeOnly && (
                     <>
-                        {deliveryStatus === 'failed' && (
-                            <Banner
-                                icon={<Icon name="error" type={IconType.OUTLINED} />}
-                                type="error"
-                                fullWidth
-                                actions={canUpdateDeliveryStatus ? [
-                                    ...(canRetry ? [{
-                                        label: t('Retry'),
-                                        onClick: handleRetryFailures,
-                                        color: "error" as const,
-                                        variant: "secondary" as const,
-                                    }] : []),
-                                    {
-                                        label: t('Cancel those sendings'),
-                                        onClick: handleDismissFailures,
-                                        color: "error",
-                                        variant: "secondary",
-                                    }
-                                ] : undefined}
-                            >
-                                <p>{t('Some recipients have not received this message!')}</p>
-                            </Banner>
-                        )}
-                        {deliveryStatus === 'retry' && (
-                            <Banner
-                                icon={<Icon name="update" type={IconType.OUTLINED} />}
-                                type="warning"
-                                fullWidth
-                                // Only offer cancellation when there are recipients the
-                                // backend can actually transition (retry). A message still
-                                // being sent has pending recipients (delivery_status null),
-                                // which the banner reports but which cannot be cancelled —
-                                // showing the button there would POST an empty payload.
-                                actions={canUpdateDeliveryStatus && retryRecipients.length > 0 ? [
-                                    {
-                                        label: t('Cancel those sendings'),
-                                        onClick: handleCancelRetries,
-                                        variant: "secondary",
-                                    }
-                                ] : undefined}
-                            >
-                                <p>{t('This message has not yet been delivered to all recipients.')}</p>
-                            </Banner>
-                        )}
-
                         <ThreadMessageHeader
                             message={message}
+                            banners={banners}
                             draftMessage={draftMessage}
                             isLatest={isLatest}
                             isFolded={isFolded}
