@@ -10,6 +10,8 @@ and this project adheres to
 
 ### Added
 
+- Flag threads with internal comments you have not read with a red dot, and
+  add an "Unread comments" filter to the thread list
 - Support passkey sign-in in the `lst-dsfr` Keycloak theme (off by default)
 - Add the `lst-dsfr` login and account theme (Keycloakify, react-dsfr) with
   the ProConnect look. The dev realm keeps the built-in themes.

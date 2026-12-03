@@ -135,6 +135,7 @@ class ThreadViewSet(
             "has_attachments": "has_attachments",
             "has_delivery_pending": "has_delivery_pending",
             "has_unread_mention": "_has_unread_mention",
+            "has_unread_im": "_has_unread_im",
             "has_mention": "_has_mention",
             "has_assigned_to_me": "_has_assigned_to_me",
             "has_unassigned": "_has_unassigned",
@@ -382,6 +383,15 @@ class ThreadViewSet(
                 description="Filter threads with unread mentions for the current user (1=true, 0=false).",
             ),
             OpenApiParameter(
+                name="has_unread_im",
+                type=OpenApiTypes.INT,
+                location=OpenApiParameter.QUERY,
+                description=(
+                    "Filter threads with internal comments the current user has not "
+                    "seen yet (1=true, 0=false)."
+                ),
+            ),
+            OpenApiParameter(
                 name="has_mention",
                 type=OpenApiTypes.INT,
                 location=OpenApiParameter.QUERY,
@@ -407,7 +417,7 @@ class ThreadViewSet(
                 description="""Comma-separated list of fields to aggregate.
                 Special values: 'all' (count all threads), 'all_unread' (count all unread threads).
                 Boolean fields: has_trashed, has_draft, has_starred, has_attachments, has_archived,
-                has_sender, has_active, has_delivery_pending, has_delivery_failed, has_messages, has_unread_mention, has_mention, has_assigned_to_me, has_unassigned.
+                has_sender, has_active, has_delivery_pending, has_delivery_failed, has_messages, has_unread_mention, has_unread_im, has_mention, has_assigned_to_me, has_unassigned.
                 Unread variants ('_unread' suffix): count threads where the condition is true AND the thread is unread.
                 Examples: 'all,all_unread', 'has_starred,has_starred_unread'""",
                 many=True,
@@ -566,6 +576,15 @@ class ThreadViewSet(
                 type=OpenApiTypes.INT,
                 location=OpenApiParameter.QUERY,
                 description="Filter threads with unread mentions for the current user (1=true, 0=false).",
+            ),
+            OpenApiParameter(
+                name="has_unread_im",
+                type=OpenApiTypes.INT,
+                location=OpenApiParameter.QUERY,
+                description=(
+                    "Filter threads with internal comments the current user has not "
+                    "seen yet (1=true, 0=false)."
+                ),
             ),
             OpenApiParameter(
                 name="has_mention",

@@ -160,6 +160,7 @@ export const THREADS_LIST_NUMERIC_FILTERS = [
     "has_trashed",
     "has_unassigned",
     "has_unread",
+    "has_unread_im",
     "has_unread_mention",
     "is_spam",
     "is_trashed",

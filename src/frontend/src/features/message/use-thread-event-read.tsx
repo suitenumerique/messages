@@ -2,14 +2,19 @@ import { useCallback } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import { useMailboxContext } from "@/features/providers/mailbox";
 import { getMailboxThreadsListQueryKeyPrefix } from "@/features/providers/mailbox-cache";
-import { threadsEventsReadMentionPartialUpdate } from "@/features/api/gen/thread-events/thread-events";
+import { threadsEventsReadPartialUpdate } from "@/features/api/gen/thread-events/thread-events";
 
-type UseMentionReadReturn = {
-    markMentionsRead: (threadEventIds: string[]) => void;
+type UseThreadEventReadReturn = {
+    markEventsRead: (threadEventIds: string[]) => void;
 };
 
 /**
- * Hook to acknowledge mention UserEvents as read for a given thread.
+ * Hook to acknowledge thread events (internal comments) as read for the
+ * current user, for a given thread.
+ *
+ * One `PATCH .../events/{id}/read/` acknowledges both the unread comment
+ * (UserEvent IM, which drives the unread-comment dot of the thread list) and
+ * the unread mention (UserEvent MENTION) the event may carry for the user.
  *
  * The thread id is bound at init time because the backend endpoint is
  * nested under `/threads/{thread_id}/events/`, and because a given caller
@@ -21,8 +26,9 @@ type UseMentionReadReturn = {
  * Cache strategy (invalidation-only, no optimistic updates):
  *   1. Stats cache → invalidated on settle so the sidebar badge reflects
  *      the server-authoritative count.
- *   2. Thread list cache → invalidated on settle so threads leave the
- *      has_unread_mention=1 filter once no unread mention remains.
+ *   2. Thread list cache → invalidated on settle so threads lose their
+ *      unread-comment dot and leave the has_unread_im=1 / has_unread_mention=1
+ *      filters once nothing unread remains.
  *
  * We deliberately avoid optimistic updates on stats. The mailbox stats
  * cache is multi-keyed (one entry per folder filter under
@@ -38,16 +44,16 @@ type UseMentionReadReturn = {
  * gets refreshed naturally on the next refetch (thread switch + return,
  * window refocus, manual refresh), at which point the badge disappears.
  */
-const useMentionRead = (threadId: string): UseMentionReadReturn => {
+const useThreadEventRead = (threadId: string): UseThreadEventReadReturn => {
     const { selectedMailbox, invalidateThreadsStats } = useMailboxContext();
     const queryClient = useQueryClient();
 
-    const markMentionsRead = useCallback((threadEventIds: string[]) => {
+    const markEventsRead = useCallback((threadEventIds: string[]) => {
         if (!threadEventIds.length) return;
 
         Promise.all(
             threadEventIds.map((id) =>
-                threadsEventsReadMentionPartialUpdate(threadId, id),
+                threadsEventsReadPartialUpdate(threadId, id),
             ),
         )
             .catch(() => {
@@ -61,7 +67,7 @@ const useMentionRead = (threadId: string): UseMentionReadReturn => {
             });
     }, [threadId, selectedMailbox?.id, queryClient, invalidateThreadsStats]);
 
-    return { markMentionsRead };
+    return { markEventsRead };
 };
 
-export default useMentionRead;
+export default useThreadEventRead;

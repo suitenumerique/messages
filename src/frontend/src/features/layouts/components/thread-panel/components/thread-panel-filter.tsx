@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef } from "react";
 import { useTranslation } from "react-i18next";
-import { Button } from "@gouvfr-lasuite/ui-components";
+import { Button, IconType } from "@gouvfr-lasuite/ui-components";
 import { Tooltip } from "@/features/ui/components/tooltip";
 import { ContextMenu, useContextMenuContext } from "@gouvfr-lasuite/ui-components";
 import type { MenuItem, MenuItemAction } from "@gouvfr-lasuite/ui-components";
@@ -48,6 +48,10 @@ export const ThreadPanelFilter = () => {
   const filterProps: Record<FilterType, Pick<MenuItemAction, "label" | "icon">> = useMemo(
     () => ({
       has_unread: { label: t("Unread"), icon: <Icon name="mail-unread" size={16} /> },
+      has_unread_im: {
+        label: t("Unread comments"),
+        icon: <Icon name="mark_unread_chat_alt" type={IconType.OUTLINED} size={16} />,
+      },
       has_starred: { label: t("Starred"), icon: <Icon icon={Star} size={16} /> },
       has_mention: { label: t("Mentioned"), icon: <Icon name="at-sign" size={16} /> },
       has_assigned_to_me: { label: t("Assigned to me"), icon: <Icon name="assign" size={16} /> },

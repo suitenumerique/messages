@@ -33,6 +33,7 @@ export type ThreadEvent = {
   readonly author_display: string | null;
   data: ThreadEventData;
   readonly has_unread_mention: boolean;
+  readonly has_unread_im: boolean;
   readonly is_editable: boolean;
   /** date and time at which a record was created */
   readonly created_at: string;

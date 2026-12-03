@@ -2229,6 +2229,7 @@
                                     "has_trashed",
                                     "has_trashed_unread",
                                     "has_unassigned",
+                                    "has_unread_im",
                                     "has_unread_mention"
                                 ]
                             }
@@ -6273,6 +6274,14 @@
                     },
                     {
                         "in": "query",
+                        "name": "has_unread_im",
+                        "schema": {
+                            "type": "integer"
+                        },
+                        "description": "Filter threads with internal comments the current user has not seen yet (1=true, 0=false)."
+                    },
+                    {
+                        "in": "query",
                         "name": "has_unread_mention",
                         "schema": {
                             "type": "integer"
@@ -6901,7 +6910,7 @@
             },
             "post": {
                 "operationId": "threads_events_create",
-                "description": "Create a ThreadEvent.\n\nFor ASSIGN/UNASSIGN, delegates to the service layer which owns the\nidempotence rules, edit-rights validation and the undo window.\nFor IM, persists the event via the serializer and then re-syncs\nMENTION rows.\n\nReturns 204 when the service decides nothing was new (every\nassignee already assigned, full UNASSIGN absorbed by undo, …).",
+                "description": "Create a ThreadEvent.\n\nFor ASSIGN/UNASSIGN, delegates to the service layer which owns the\nidempotence rules, edit-rights validation and the undo window.\nFor IM, persists the event via the serializer, re-syncs MENTION\nrows and creates the per-reader unread IM rows.\n\nReturns 204 when the service decides nothing was new (every\nassignee already assigned, full UNASSIGN absorbed by undo, …).",
                 "parameters": [
                     {
                         "in": "path",
@@ -7150,6 +7159,49 @@
                 "responses": {
                     "204": {
                         "description": "No response body"
+                    }
+                }
+            }
+        },
+        "/api/v1.0/threads/{thread_id}/events/{id}/read/": {
+            "patch": {
+                "operationId": "threads_events_read_partial_update",
+                "description": "Mark the current user's unread MENTION and IM on this ThreadEvent as read.\n\nSupersedes ``read-mention`` (kept for already-deployed clients): one\ncall acknowledges both the mention and the unread comment. Returns\n204 even when nothing was unread (idempotent).",
+                "parameters": [
+                    {
+                        "in": "path",
+                        "name": "id",
+                        "schema": {
+                            "type": "string",
+                            "format": "uuid",
+                            "description": "primary key for the record as UUID"
+                        },
+                        "required": true
+                    },
+                    {
+                        "in": "path",
+                        "name": "thread_id",
+                        "schema": {
+                            "type": "string",
+                            "format": "uuid"
+                        },
+                        "required": true
+                    }
+                ],
+                "tags": [
+                    "thread-events"
+                ],
+                "security": [
+                    {
+                        "cookieAuth": []
+                    }
+                ],
+                "responses": {
+                    "204": {
+                        "description": "No response body"
+                    },
+                    "404": {
+                        "description": "Thread event not found"
                     }
                 }
             }
@@ -7406,6 +7458,14 @@
                     },
                     {
                         "in": "query",
+                        "name": "has_unread_im",
+                        "schema": {
+                            "type": "integer"
+                        },
+                        "description": "Filter threads with internal comments the current user has not seen yet (1=true, 0=false)."
+                    },
+                    {
+                        "in": "query",
                         "name": "has_unread_mention",
                         "schema": {
                             "type": "integer"
@@ -7478,11 +7538,12 @@
                                     "has_trashed",
                                     "has_trashed_unread",
                                     "has_unassigned",
+                                    "has_unread_im",
                                     "has_unread_mention"
                                 ]
                             }
                         },
-                        "description": "Comma-separated list of fields to aggregate.\n                Special values: 'all' (count all threads), 'all_unread' (count all unread threads).\n                Boolean fields: has_trashed, has_draft, has_starred, has_attachments, has_archived,\n                has_sender, has_active, has_delivery_pending, has_delivery_failed, has_messages, has_unread_mention, has_mention, has_assigned_to_me, has_unassigned.\n                Unread variants ('_unread' suffix): count threads where the condition is true AND the thread is unread.\n                Examples: 'all,all_unread', 'has_starred,has_starred_unread'",
+                        "description": "Comma-separated list of fields to aggregate.\n                Special values: 'all' (count all threads), 'all_unread' (count all unread threads).\n                Boolean fields: has_trashed, has_draft, has_starred, has_attachments, has_archived,\n                has_sender, has_active, has_delivery_pending, has_delivery_failed, has_messages, has_unread_mention, has_unread_im, has_mention, has_assigned_to_me, has_unassigned.\n                Unread variants ('_unread' suffix): count threads where the condition is true AND the thread is unread.\n                Examples: 'all,all_unread', 'has_starred,has_starred_unread'",
                         "required": true,
                         "explode": false,
                         "style": "form"
@@ -11314,6 +11375,10 @@
                         "type": "boolean",
                         "readOnly": true
                     },
+                    "has_unread_im": {
+                        "type": "boolean",
+                        "readOnly": true
+                    },
                     "has_trashed": {
                         "type": "boolean",
                         "readOnly": true
@@ -11486,6 +11551,7 @@
                     "has_starred",
                     "has_trashed",
                     "has_unread",
+                    "has_unread_im",
                     "has_unread_mention",
                     "id",
                     "is_spam",
@@ -11723,6 +11789,10 @@
                         "type": "boolean",
                         "readOnly": true
                     },
+                    "has_unread_im": {
+                        "type": "boolean",
+                        "readOnly": true
+                    },
                     "is_editable": {
                         "type": "boolean",
                         "readOnly": true
@@ -11748,6 +11818,7 @@
                     "channel",
                     "created_at",
                     "data",
+                    "has_unread_im",
                     "has_unread_mention",
                     "id",
                     "is_editable",

@@ -166,6 +166,9 @@ const ThreadPanelTitle = ({ selectedThreadIds, isAllSelected, isSomeSelected, is
             if (activeFilters.has_mention) {
                 return t('{{count}} results mentioning you', { count: threads?.count, defaultValue_one: '{{count}} result mentioning you' });
             }
+            if (activeFilters.has_unread_im) {
+                return t('{{count}} results with unread comments', { count: threads?.count, defaultValue_one: '{{count}} result with unread comments' });
+            }
             if (activeFilters.has_unread && activeFilters.has_starred) {
                 return t('{{count}} unread starred results', { count: threads?.count, defaultValue_one: '{{count}} unread starred result' });
             }
@@ -192,6 +195,9 @@ const ThreadPanelTitle = ({ selectedThreadIds, isAllSelected, isSomeSelected, is
             }
             if (activeFilters.has_mention) {
                 return t('{{count}} messages mentioning you', { count: threads?.count, defaultValue_one: '{{count}} message mentioning you' });
+            }
+            if (activeFilters.has_unread_im) {
+                return t('{{count}} messages with unread comments', { count: threads?.count, defaultValue_one: '{{count}} message with unread comments' });
             }
             if (activeFilters.has_unread && activeFilters.has_starred) {
                 return t('{{count}} unread starred messages', { count: threads?.count, defaultValue_one: '{{count}} unread starred message' });
