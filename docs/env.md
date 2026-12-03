@@ -140,6 +140,8 @@ of each implementation (Postfix + milter, and the pure-Python pymta).
 | Variable | Default | Description | Required |
 |----------|---------|-------------|----------|
 | `MESSAGES_ACCEPT_ALL_EMAILS` | `False` | Accept emails to any domain | Optional |
+| `MESSAGES_REFUSED_RECIPIENTS_RETENTION_DAYS` | `30` | Days a recipient refused at RCPT time stays listed in the domain admin panel. `0` disables the recording. Requires Redis as the default cache. | Optional |
+| `MESSAGES_REFUSED_RECIPIENTS_MAX_PER_DOMAIN` | `1000` | Most refused recipients kept per domain; the least recently refused are dropped first. `0` disables the recording. | Optional |
 
 ### DKIM Configuration
 

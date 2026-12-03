@@ -29,6 +29,7 @@ from core.mda.inbound import (
     deliver_inbound_message,
 )
 from core.mda.raw_mime import remove_mime_headers
+from core.services.refused_recipients import record_refused_recipients
 
 logger = logging.getLogger(__name__)
 
@@ -273,6 +274,11 @@ class InboundMTAViewSet(viewsets.GenericViewSet):
 
         local_addresses = check_local_recipients(addresses)
         results = {address: address in local_addresses for address in addresses}
+        # The SMTP context next to ``addresses`` is optional: an older MTA
+        # sends none of it.
+        record_refused_recipients(
+            [address for address, local in results.items() if not local], data
+        )
         return Response(results)
 
     @extend_schema(exclude=True)

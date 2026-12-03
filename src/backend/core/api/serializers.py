@@ -1865,6 +1865,38 @@ class MaildomainAccessWriteSerializer(serializers.ModelSerializer):
         return attrs
 
 
+# pylint: disable=abstract-method
+class RefusedRecipientSerializer(serializers.Serializer):
+    """An address of the domain refused at RCPT time, for lack of a mailbox."""
+
+    address = serializers.CharField()
+    count = serializers.IntegerField(
+        help_text="Refused attempts over the last retention_days UTC days."
+    )
+    first_seen = serializers.DateField(
+        help_text="First UTC day with a refusal, over the same days."
+    )
+    last_seen = serializers.IntegerField(help_text="Last refusal, unix seconds.")
+    last_sender = serializers.CharField(
+        allow_null=True, help_text="MAIL FROM of the last attempt, <> for a bounce."
+    )
+    last_ip = serializers.CharField(allow_null=True)
+    last_helo = serializers.CharField(allow_null=True)
+    last_hostname = serializers.CharField(allow_null=True)
+
+
+# pylint: disable=abstract-method
+class RefusedRecipientsResponseSerializer(serializers.Serializer):
+    """Refused recipients of a domain, most recently refused first."""
+
+    enabled = serializers.BooleanField(
+        help_text="False when refused recipients are not recorded on this instance."
+    )
+    retention_days = serializers.IntegerField()
+    max_entries = serializers.IntegerField()
+    results = RefusedRecipientSerializer(many=True)
+
+
 class MailDomainAdminWriteSerializer(serializers.ModelSerializer):
     """Serialize mail domains for creating / editing admin view."""
 

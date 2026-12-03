@@ -13,6 +13,7 @@ from django.test import override_settings
 
 import jwt
 import pytest
+from redis.exceptions import ConnectionError as RedisConnectionError
 from rest_framework import status
 from rest_framework.test import APIClient
 
@@ -24,6 +25,7 @@ from core.api.viewsets.inbound.mta import (
     _split_enveloped_body,
 )
 from core.mda.inbound import DeliveryUnavailable
+from core.services.refused_recipients import list_refused_recipients
 
 # The view's trace header carries the time of ingest, so the tests that compare
 # stored bytes exactly run with it replaced by this line. ``TestReceivedHeader``
@@ -999,6 +1001,88 @@ class TestMTACheckRecipients:
             "recipient@invaliddomain.com": False,
             "recipient@not.validdomain.com": False,
         }
+
+    @pytest.mark.redis
+    @pytest.mark.usefixtures("redis_cache")
+    def test_refused_recipients_are_recorded_with_their_context(
+        self, api_client, valid_jwt_token
+    ):
+        """Only the refused addresses of our domains, with what the MTA sent."""
+        maildomain = models.MailDomain.objects.create(name="validdomain.com")
+        models.Mailbox.objects.create(local_part="recipient", domain=maildomain)
+
+        body = json.dumps(
+            {
+                "addresses": ["recipient@validdomain.com", "gone@validdomain.com"],
+                "sender": "alice@sender.example",
+                "client_address": "192.0.2.1",
+                "client_helo": "mx.sender.example",
+                "protocol": "ESMTPS",
+                "tls_version": "TLSv1.3",
+            }
+        ).encode("utf-8")
+        response = api_client.post(
+            "/api/v1.0/inbound/mta/check/",
+            data=body,
+            content_type="application/json",
+            HTTP_AUTHORIZATION=f"Bearer {valid_jwt_token(body, {})}",
+        )
+
+        assert response.status_code == status.HTTP_200_OK
+        assert response.json() == {
+            "recipient@validdomain.com": True,
+            "gone@validdomain.com": False,
+        }
+        (entry,) = list_refused_recipients(maildomain)
+        assert entry["address"] == "gone@validdomain.com"
+        assert entry["last_sender"] == "alice@sender.example"
+        assert entry["last_ip"] == "192.0.2.1"
+        assert entry["last_helo"] == "mx.sender.example"
+        assert "last_tls" not in entry
+        assert "last_protocol" not in entry
+
+    @pytest.mark.redis
+    @pytest.mark.usefixtures("redis_cache")
+    def test_an_older_mta_sending_only_addresses_is_recorded_too(
+        self, api_client, valid_jwt_token
+    ):
+        """An MTA that predates the context fields sends the addresses alone."""
+        maildomain = models.MailDomain.objects.create(name="validdomain.com")
+
+        body = json.dumps({"addresses": ["gone@validdomain.com"]}).encode("utf-8")
+        response = api_client.post(
+            "/api/v1.0/inbound/mta/check/",
+            data=body,
+            content_type="application/json",
+            HTTP_AUTHORIZATION=f"Bearer {valid_jwt_token(body, {})}",
+        )
+
+        assert response.json() == {"gone@validdomain.com": False}
+        (entry,) = list_refused_recipients(maildomain)
+        assert (entry["count"], entry["last_ip"]) == (1, None)
+
+    @pytest.mark.redis
+    @pytest.mark.usefixtures("redis_cache")
+    def test_a_recording_failure_does_not_fail_the_check(
+        self, api_client, valid_jwt_token
+    ):
+        """The verdict is still given when Redis is down."""
+        models.MailDomain.objects.create(name="validdomain.com")
+
+        body = json.dumps({"addresses": ["gone@validdomain.com"]}).encode("utf-8")
+        with patch(
+            "core.services.refused_recipients.get_redis_client",
+            side_effect=RedisConnectionError("down"),
+        ):
+            response = api_client.post(
+                "/api/v1.0/inbound/mta/check/",
+                data=body,
+                content_type="application/json",
+                HTTP_AUTHORIZATION=f"Bearer {valid_jwt_token(body, {})}",
+            )
+
+        assert response.status_code == status.HTTP_200_OK
+        assert response.json() == {"gone@validdomain.com": False}
 
     def test_check_recipients_invalid_token(self, api_client, valid_jwt_token):
         """Test checking recipients with invalid JWT token."""

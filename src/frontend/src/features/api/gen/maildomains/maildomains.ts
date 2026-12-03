@@ -49,6 +49,7 @@ import type {
   PatchedMailboxAdminPartialUpdatePayloadRequest,
   PatchedMessageTemplateRequest,
   ReadMessageTemplate,
+  RefusedRecipientsResponse,
   ResetPasswordError,
   ResetPasswordInternalServerError,
   ResetPasswordNotFound,
@@ -2843,3 +2844,197 @@ export const useMaildomainsMessageTemplatesDestroy = <
 
   return useMutation(mutationOptions, queryClient);
 };
+/**
+ * Addresses of the domain refused at RCPT time for lack of a mailbox, most recently refused first.
+ */
+export type maildomainsRefusedRecipientsRetrieveResponse200 = {
+  data: RefusedRecipientsResponse;
+  status: 200;
+};
+
+export type maildomainsRefusedRecipientsRetrieveResponseSuccess =
+  maildomainsRefusedRecipientsRetrieveResponse200 & {
+    headers: Headers;
+  };
+export type maildomainsRefusedRecipientsRetrieveResponse =
+  maildomainsRefusedRecipientsRetrieveResponseSuccess;
+
+export const getMaildomainsRefusedRecipientsRetrieveUrl = (
+  maildomainPk: string,
+) => {
+  return `/api/v1.0/maildomains/${maildomainPk}/refused-recipients/`;
+};
+
+export const maildomainsRefusedRecipientsRetrieve = async (
+  maildomainPk: string,
+  options?: RequestInit,
+): Promise<maildomainsRefusedRecipientsRetrieveResponse> => {
+  return fetchAPI<maildomainsRefusedRecipientsRetrieveResponse>(
+    getMaildomainsRefusedRecipientsRetrieveUrl(maildomainPk),
+    {
+      ...options,
+      method: "GET",
+    },
+  );
+};
+
+export const getMaildomainsRefusedRecipientsRetrieveQueryKey = (
+  maildomainPk?: string,
+) => {
+  return [`/api/v1.0/maildomains/${maildomainPk}/refused-recipients/`] as const;
+};
+
+export const getMaildomainsRefusedRecipientsRetrieveQueryOptions = <
+  TData = Awaited<ReturnType<typeof maildomainsRefusedRecipientsRetrieve>>,
+  TError = ErrorType<unknown>,
+>(
+  maildomainPk: string,
+  options?: {
+    query?: Partial<
+      UseQueryOptions<
+        Awaited<ReturnType<typeof maildomainsRefusedRecipientsRetrieve>>,
+        TError,
+        TData
+      >
+    >;
+    request?: SecondParameter<typeof fetchAPI>;
+  },
+) => {
+  const { query: queryOptions, request: requestOptions } = options ?? {};
+
+  const queryKey =
+    queryOptions?.queryKey ??
+    getMaildomainsRefusedRecipientsRetrieveQueryKey(maildomainPk);
+
+  const queryFn: QueryFunction<
+    Awaited<ReturnType<typeof maildomainsRefusedRecipientsRetrieve>>
+  > = ({ signal }) =>
+    maildomainsRefusedRecipientsRetrieve(maildomainPk, {
+      signal,
+      ...requestOptions,
+    });
+
+  return {
+    queryKey,
+    queryFn,
+    enabled: !!maildomainPk,
+    ...queryOptions,
+  } as UseQueryOptions<
+    Awaited<ReturnType<typeof maildomainsRefusedRecipientsRetrieve>>,
+    TError,
+    TData
+  > & { queryKey: DataTag<QueryKey, TData, TError> };
+};
+
+export type MaildomainsRefusedRecipientsRetrieveQueryResult = NonNullable<
+  Awaited<ReturnType<typeof maildomainsRefusedRecipientsRetrieve>>
+>;
+export type MaildomainsRefusedRecipientsRetrieveQueryError = ErrorType<unknown>;
+
+export function useMaildomainsRefusedRecipientsRetrieve<
+  TData = Awaited<ReturnType<typeof maildomainsRefusedRecipientsRetrieve>>,
+  TError = ErrorType<unknown>,
+>(
+  maildomainPk: string,
+  options: {
+    query: Partial<
+      UseQueryOptions<
+        Awaited<ReturnType<typeof maildomainsRefusedRecipientsRetrieve>>,
+        TError,
+        TData
+      >
+    > &
+      Pick<
+        DefinedInitialDataOptions<
+          Awaited<ReturnType<typeof maildomainsRefusedRecipientsRetrieve>>,
+          TError,
+          Awaited<ReturnType<typeof maildomainsRefusedRecipientsRetrieve>>
+        >,
+        "initialData"
+      >;
+    request?: SecondParameter<typeof fetchAPI>;
+  },
+  queryClient?: QueryClient,
+): DefinedUseQueryResult<TData, TError> & {
+  queryKey: DataTag<QueryKey, TData, TError>;
+};
+export function useMaildomainsRefusedRecipientsRetrieve<
+  TData = Awaited<ReturnType<typeof maildomainsRefusedRecipientsRetrieve>>,
+  TError = ErrorType<unknown>,
+>(
+  maildomainPk: string,
+  options?: {
+    query?: Partial<
+      UseQueryOptions<
+        Awaited<ReturnType<typeof maildomainsRefusedRecipientsRetrieve>>,
+        TError,
+        TData
+      >
+    > &
+      Pick<
+        UndefinedInitialDataOptions<
+          Awaited<ReturnType<typeof maildomainsRefusedRecipientsRetrieve>>,
+          TError,
+          Awaited<ReturnType<typeof maildomainsRefusedRecipientsRetrieve>>
+        >,
+        "initialData"
+      >;
+    request?: SecondParameter<typeof fetchAPI>;
+  },
+  queryClient?: QueryClient,
+): UseQueryResult<TData, TError> & {
+  queryKey: DataTag<QueryKey, TData, TError>;
+};
+export function useMaildomainsRefusedRecipientsRetrieve<
+  TData = Awaited<ReturnType<typeof maildomainsRefusedRecipientsRetrieve>>,
+  TError = ErrorType<unknown>,
+>(
+  maildomainPk: string,
+  options?: {
+    query?: Partial<
+      UseQueryOptions<
+        Awaited<ReturnType<typeof maildomainsRefusedRecipientsRetrieve>>,
+        TError,
+        TData
+      >
+    >;
+    request?: SecondParameter<typeof fetchAPI>;
+  },
+  queryClient?: QueryClient,
+): UseQueryResult<TData, TError> & {
+  queryKey: DataTag<QueryKey, TData, TError>;
+};
+
+export function useMaildomainsRefusedRecipientsRetrieve<
+  TData = Awaited<ReturnType<typeof maildomainsRefusedRecipientsRetrieve>>,
+  TError = ErrorType<unknown>,
+>(
+  maildomainPk: string,
+  options?: {
+    query?: Partial<
+      UseQueryOptions<
+        Awaited<ReturnType<typeof maildomainsRefusedRecipientsRetrieve>>,
+        TError,
+        TData
+      >
+    >;
+    request?: SecondParameter<typeof fetchAPI>;
+  },
+  queryClient?: QueryClient,
+): UseQueryResult<TData, TError> & {
+  queryKey: DataTag<QueryKey, TData, TError>;
+} {
+  const queryOptions = getMaildomainsRefusedRecipientsRetrieveQueryOptions(
+    maildomainPk,
+    options,
+  );
+
+  const query = useQuery(queryOptions, queryClient) as UseQueryResult<
+    TData,
+    TError
+  > & { queryKey: DataTag<QueryKey, TData, TError> };
+
+  query.queryKey = queryOptions.queryKey;
+
+  return query;
+}

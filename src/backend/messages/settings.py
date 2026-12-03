@@ -672,6 +672,19 @@ class Base(Configuration):
         environ_prefix=None,
     )
 
+    # Recipients refused at RCPT time, kept in Redis per domain for the admin
+    # panel. 0 for either disables the recording.
+    MESSAGES_REFUSED_RECIPIENTS_RETENTION_DAYS = values.PositiveIntegerValue(
+        30,
+        environ_name="MESSAGES_REFUSED_RECIPIENTS_RETENTION_DAYS",
+        environ_prefix=None,
+    )
+    MESSAGES_REFUSED_RECIPIENTS_MAX_PER_DOMAIN = values.PositiveIntegerValue(
+        1000,
+        environ_name="MESSAGES_REFUSED_RECIPIENTS_MAX_PER_DOMAIN",
+        environ_prefix=None,
+    )
+
     # Self-check settings
     MESSAGES_SELFCHECK_FROM = values.Value(
         None,

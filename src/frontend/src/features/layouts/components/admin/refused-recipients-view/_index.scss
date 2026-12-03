@@ -1,0 +1,18 @@
+.refused-recipients__intro {
+  display: flex;
+  flex-direction: column;
+  gap: var(--c--globals--spacings--xs);
+  margin-bottom: var(--c--globals--spacings--lg);
+}
+
+.refused-recipients__client {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--c--globals--spacings--3xs) var(--c--globals--spacings--xs);
+}
+
+.refused-recipients__client-name {
+  color: var(--c--contextuals--content--semantic--neutral--tertiary);
+  overflow-wrap: anywhere;
+}

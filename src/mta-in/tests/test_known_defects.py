@@ -761,9 +761,9 @@ async def test_control_characters_in_a_command_reach_nothing(caplog, line):
     checked = []
     real = mda.check_recipient
 
-    async def record(address, session=None):
+    async def record(address, session=None, **context):
         checked.append(address)
-        return await real(address, session=session)
+        return await real(address, session=session, **context)
 
     mda.check_recipient = record
     loop = asyncio.get_running_loop()

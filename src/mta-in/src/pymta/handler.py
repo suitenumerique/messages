@@ -327,7 +327,13 @@ class InboundHandler:
             metrics.RCPT_TOTAL.labels(result="accepted").inc()
             return Reply("250 2.1.5 OK")
 
-        result = await self.mda.check_recipient(clean, session=connection.session_id)
+        result = await self.mda.check_recipient(
+            clean,
+            session=connection.session_id,
+            sender=envelope.mail_from,
+            client_address=connection.session.client_ip,
+            client_helo=connection.session.host_name,
+        )
         if not result.ok:
             # Whatever the status: no failed check is a verdict on the address.
             metrics.RCPT_TOTAL.labels(result="rejected_temp").inc()

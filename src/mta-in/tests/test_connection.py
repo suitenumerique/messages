@@ -1625,7 +1625,7 @@ class _AcceptingMDA:
     def __init__(self):
         self.delivered = []
 
-    async def check_recipient(self, address, session=None):
+    async def check_recipient(self, address, session=None, **_context):
         return MDAResult(ok=True, temp_fail=False, payload={address: True}, status_code=200)
 
     async def deliver(self, **kwargs):
@@ -2134,7 +2134,7 @@ async def test_under_stress_fewer_unknown_recipients_are_tolerated(
     monkeypatch.setattr(settings, "PYMTA_MAX_RCPT_MISSES_PER_SESSION", 4)
 
     class NobodyHome:
-        async def check_recipient(self, address, session=None):
+        async def check_recipient(self, address, session=None, **_context):
             return MDAResult(ok=True, temp_fail=False, payload={address: False}, status_code=200)
 
     loop = asyncio.get_running_loop()
@@ -2236,9 +2236,9 @@ async def test_a_command_running_when_the_stress_begins_keeps_its_time(monkeypat
     monkeypatch.setattr(smtp_protocol, "_STRESS_IDLE_TIMEOUT", 0.3)
 
     class _SlowCheck(ScriptedMDA):
-        async def check_recipient(self, address, session=None):
+        async def check_recipient(self, address, session=None, **context):
             await asyncio.sleep(0.8)
-            return await super().check_recipient(address, session)
+            return await super().check_recipient(address, session, **context)
 
     gate = IPGate(max_total=10, max_share=1)
     async with listening(_SlowCheck(), gate=gate) as port, connected(port) as busy:
