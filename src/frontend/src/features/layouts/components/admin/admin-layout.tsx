@@ -31,6 +31,7 @@ function AdminLayoutContent({
     addresses: t("Addresses"),
     dns: t("DNS"),
     signatures: t("Signatures"),
+    "refused-recipients": t("Refused recipients"),
   };
   const domainName = selectedMailDomain?.name || selectedMailDomain?.id;
 
@@ -92,6 +93,7 @@ function AdminLayoutContent({
       },
     { id: "dns", label: t("DNS"), to: "/domain/$maildomainId/dns" as const, icon: "dns" },
     { id: "signatures", label: t("Signatures"), to: "/domain/$maildomainId/signatures" as const, icon: "drive_file_rename_outline" },
+    { id: "refused-recipients", label: t("Refused recipients"), to: "/domain/$maildomainId/refused-recipients" as const, icon: "unsubscribe" },
   ] : [];
 
   if (!canViewDomainAdmin) {

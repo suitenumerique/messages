@@ -5690,6 +5690,44 @@
                 }
             }
         },
+        "/api/v1.0/maildomains/{maildomain_pk}/refused-recipients/": {
+            "get": {
+                "operationId": "maildomains_refused_recipients_retrieve",
+                "description": "Addresses of the domain refused at RCPT time for lack of a mailbox, most recently refused first.",
+                "parameters": [
+                    {
+                        "in": "path",
+                        "name": "maildomain_pk",
+                        "schema": {
+                            "type": "string",
+                            "format": "uuid",
+                            "description": "primary key for the record as UUID"
+                        },
+                        "required": true
+                    }
+                ],
+                "tags": [
+                    "maildomains"
+                ],
+                "security": [
+                    {
+                        "cookieAuth": []
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/RefusedRecipientsResponse"
+                                }
+                            }
+                        },
+                        "description": ""
+                    }
+                }
+            }
+        },
         "/api/v1.0/messages/": {
             "get": {
                 "operationId": "messages_list",
@@ -11087,6 +11125,79 @@
                     "signature",
                     "type",
                     "updated_at"
+                ]
+            },
+            "RefusedRecipient": {
+                "type": "object",
+                "description": "An address of the domain refused at RCPT time, for lack of a mailbox.",
+                "properties": {
+                    "address": {
+                        "type": "string"
+                    },
+                    "count": {
+                        "type": "integer",
+                        "description": "Refused attempts over the last retention_days UTC days."
+                    },
+                    "last_seen": {
+                        "type": "integer",
+                        "description": "Last refusal, unix seconds."
+                    },
+                    "last_sender": {
+                        "type": "string",
+                        "nullable": true,
+                        "description": "MAIL FROM of the last attempt, <> for a bounce."
+                    },
+                    "last_ip": {
+                        "type": "string",
+                        "nullable": true
+                    },
+                    "last_helo": {
+                        "type": "string",
+                        "nullable": true,
+                        "description": "As announced by the client, not verified."
+                    },
+                    "last_hostname": {
+                        "type": "string",
+                        "nullable": true,
+                        "description": "Reverse DNS of the client, when the MTA sends it."
+                    }
+                },
+                "required": [
+                    "address",
+                    "count",
+                    "last_helo",
+                    "last_hostname",
+                    "last_ip",
+                    "last_seen",
+                    "last_sender"
+                ]
+            },
+            "RefusedRecipientsResponse": {
+                "type": "object",
+                "description": "Refused recipients of a domain, most recently refused first.",
+                "properties": {
+                    "enabled": {
+                        "type": "boolean",
+                        "description": "False when refused recipients are not recorded on this instance."
+                    },
+                    "retention_days": {
+                        "type": "integer"
+                    },
+                    "max_entries": {
+                        "type": "integer"
+                    },
+                    "results": {
+                        "type": "array",
+                        "items": {
+                            "$ref": "#/components/schemas/RefusedRecipient"
+                        }
+                    }
+                },
+                "required": [
+                    "enabled",
+                    "max_entries",
+                    "results",
+                    "retention_days"
                 ]
             },
             "RegeneratedSecretResponse": {

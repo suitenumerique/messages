@@ -73,11 +73,13 @@ class ScriptedMDA:
         self.checks, self.delivers = list(checks), list(delivers)
         self.checked: list[str] = []
         self.check_sessions: list[str | None] = []
+        self.check_contexts: list[dict] = []
         self.delivered: list[dict] = []
 
-    async def check_recipient(self, address, session=None):
+    async def check_recipient(self, address, session=None, **context):
         self.checked.append(address)
         self.check_sessions.append(session)
+        self.check_contexts.append(context)
         answer = self.checks.pop(0) if self.checks else "yes"
         if isinstance(answer, MDAResult):
             return answer

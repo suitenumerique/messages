@@ -203,6 +203,24 @@ async def test_max_envelopes_closes_the_session(monkeypatch):
     assert after == before + 1
 
 
+@pytest.mark.asyncio
+async def test_a_recipient_check_carries_the_smtp_context():
+    """The MDA keeps it for the refused recipients it lists to domain admins."""
+    mda = ScriptedMDA(checks=["no"])
+    async with listening(mda) as port, connected(port) as client:
+        await client.cmd(b"EHLO mx.sender.example")
+        await client.cmd(b"MAIL FROM:<sender@example.com>")
+        reply = await client.cmd(b"RCPT TO:<gone@example.com>")
+        assert reply.startswith(b"550"), reply
+    assert mda.check_contexts == [
+        {
+            "sender": "sender@example.com",
+            "client_address": "127.0.0.1",
+            "client_helo": "mx.sender.example",
+        }
+    ]
+
+
 # ---------------------------------------------------------------------------
 # Unknown recipients have their own budget and cutoff (S3).
 # ---------------------------------------------------------------------------

@@ -24,6 +24,12 @@ and this project adheres to
   `DSFR_THEME_FORGOT_PASSWORD_URL` to the `lst-dsfr` theme
 - Add `DSFR_THEME_LAGAUFRE_WIDGET_CONFIG` to show the La Suite services button
   in the account console header of the `lst-dsfr` theme
+- List the recipients refused at RCPT time for lack of a mailbox in a new
+  "Refused recipients" tab of the domain admin panel, kept in Redis for
+  `MESSAGES_REFUSED_RECIPIENTS_RETENTION_DAYS` (30), up to
+  `MESSAGES_REFUSED_RECIPIENTS_MAX_PER_DOMAIN` (300) per domain. The MTA now
+  sends the SMTP context (sender, client address, HELO) with each recipient
+  check.
 
 ### Changed
 
