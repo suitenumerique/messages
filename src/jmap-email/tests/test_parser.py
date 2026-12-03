@@ -13,7 +13,7 @@ from email.header import Header
 
 import pytest
 
-from jmap_email import DEFAULT_PARSE_OPTIONS
+from jmap_email import DEFAULT_PARSE_OPTIONS, ParseOptions
 from jmap_email import parser as parser_module
 from jmap_email.parser import (
     _parse_message_content,
@@ -2247,6 +2247,45 @@ class TestParserSecurityRegressions:
         # the answer is NOT.
         assert addr != "nontrusted@evil.com"
 
+    @pytest.mark.parametrize(
+        "header",
+        [
+            "nontrusted@evil.com <real@you.com>",
+            "<real@you.com> nontrusted@evil.com",
+            "nontrusted@evil.com (Name) <real@you.com>",
+            "nontrusted@evil.com <@relay1.test,@relay2.test:real@you.com>",
+        ],
+    )
+    def test_address_list_keeps_the_angle_addr_of_each_mailbox(self, header):
+        """``parse_addresses`` resolves a mailbox like ``parse_address``.
+
+        A DMARC check reads the angle-addr. A consumer that keys on the
+        first tuple would trust the address in the display name.
+        """
+        assert parse_addresses(header) == [("", "real@you.com")]
+        assert parse_addresses(f"a@b.com, {header}, c@d.com") == [
+            ("", "a@b.com"),
+            ("", "real@you.com"),
+            ("", "c@d.com"),
+        ]
+        raw = f"From: {header}\r\nSubject: t\r\n\r\nx\r\n".encode()
+        assert [a["email"] for a in parse_email(raw)["from"]] == ["real@you.com"]
+
+    @pytest.mark.parametrize(
+        "header",
+        [
+            "<nontrusted@evil.com> <real@you.com>",
+            "nontrusted@evil.com <real@you.com",
+        ],
+    )
+    def test_address_list_drops_a_mailbox_without_one_clear_angle_addr(self, header):
+        """No tuple of the mailbox is the angle-addr for sure, so none stays."""
+        assert parse_address(header) == ("", "")
+        assert parse_addresses(f"a@b.com, {header}, c@d.com") == [
+            ("", "a@b.com"),
+            ("", "c@d.com"),
+        ]
+
     def test_portswigger_encoded_word_in_local_part_does_not_smuggle(self):
         """PortSwigger / James Kettle "Splitting the Email Atom"
         (DEF CON 32, 2024): RFC 2047 encoded-words inside an
@@ -2456,6 +2495,24 @@ class TestParserSecurityRegressions:
         assert "AddressListTruncatedDefect" in (
             (parsed.get("_ext") or {}).get("defects") or []
         )
+
+    def test_address_list_cut_inside_an_angle_addr_drops_its_mailbox(self):
+        """The cut can fall before the ``>`` of an angle-addr. The commas
+        in that angle-addr are not separators, so its mailbox goes."""
+        value = "a@b.com, Name <@relay.test,@x.test:ceo@corp.example>"
+        options = ParseOptions(max_address_list_bytes=value.index(">"))
+        assert parse_addresses(value, options=options) == [("", "a@b.com")]
+
+    def test_address_list_cut_scans_only_up_to_the_cap(self):
+        """The search for a separator stops at the cap, whatever follows."""
+        import time as _time
+
+        value = "a@b.com, " + "<>" * 10_000_000
+        options = ParseOptions(max_address_list_bytes=100)
+        start = _time.monotonic()
+        assert parse_addresses(value, options=options) == [("", "a@b.com")]
+        elapsed = _time.monotonic() - start
+        assert elapsed < 1.0, f"cutting a 20 MB list took {elapsed:.2f}s"
 
     def test_truncated_resent_list_is_marked_as_defect(self):
         """The ``Resent-*`` projection is parsed after the base address
@@ -4343,9 +4400,9 @@ class TestUnclosedCommentAddressSpoof:
     *address* is what the sender typed in display-name position.
 
     That is CVE-2023-27043 by another route.
-    :func:`_pick_best_address` defends the multi-tuple form by preferring
-    the last plausible tuple; here the bogus tuple is the only one, so
-    the preference has nothing to choose between. A consumer keying
+    :func:`_pick_best_address` defends the multi-tuple form by keeping
+    the tuple of the angle-addr; here the bogus tuple is the only one, so
+    there is nothing to choose between. A consumer keying
     allow/deny, DMARC alignment or contact identity off the parsed
     address would attribute the message to an address the sender merely
     named and does not own.
