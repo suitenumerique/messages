@@ -15,6 +15,5 @@ export type RefusedRecipientsResponse = {
   enabled: boolean;
   retention_days: number;
   max_entries: number;
-  max_sources: number;
   results: RefusedRecipient[];
 };

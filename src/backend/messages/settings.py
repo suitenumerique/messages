@@ -680,7 +680,7 @@ class Base(Configuration):
         environ_prefix=None,
     )
     MESSAGES_REFUSED_RECIPIENTS_MAX_PER_DOMAIN = values.PositiveIntegerValue(
-        1000,
+        300,
         environ_name="MESSAGES_REFUSED_RECIPIENTS_MAX_PER_DOMAIN",
         environ_prefix=None,
     )

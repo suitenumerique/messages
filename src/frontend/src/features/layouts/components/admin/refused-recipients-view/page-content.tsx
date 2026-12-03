@@ -7,7 +7,6 @@ import { useAdminMailDomain } from "@/features/providers/admin-maildomain";
 import { AdminPageContent } from "../page-content";
 import { Banner } from "@/features/ui/components/banner";
 import { EmptyCell } from "@/features/ui/components/empty-cell";
-import { Tooltip } from "@/features/ui/components/tooltip";
 import { DateHelper } from "@/features/utils/date-helper";
 
 type RefusedRecipientRow = RefusedRecipient & { id: string };
@@ -77,14 +76,7 @@ const RefusedRecipientsDataGrid = ({ domain }: RefusedRecipientsDataGridProps) =
             field: "last_seen",
             headerName: t("Last attempt"),
             size: 180,
-            renderCell: ({ row }: { row: RefusedRecipientRow }) => (
-                <Tooltip
-                    content={t("First attempt: {{date}}", { date: formatTimestamp(row.first_seen) })}
-                    placement="top"
-                >
-                    <span>{formatTimestamp(row.last_seen)}</span>
-                </Tooltip>
-            ),
+            renderCell: ({ row }: { row: RefusedRecipientRow }) => formatTimestamp(row.last_seen),
         },
         {
             id: "last_sender",
@@ -98,32 +90,21 @@ const RefusedRecipientsDataGrid = ({ domain }: RefusedRecipientsDataGridProps) =
             headerName: t("Last sending server"),
             enableSorting: false,
             renderCell: ({ row }: { row: RefusedRecipientRow }) => {
-                if (!row.last_ip && !row.last_helo) return <EmptyCell />;
-                const name = row.last_hostname ?? row.last_helo;
+                if (!row.last_ip && !row.last_hostname && !row.last_helo) return <EmptyCell />;
+                // The reverse DNS when the MTA sends it, else what the client announced.
+                const name = row.last_hostname ?? (row.last_helo && `HELO ${row.last_helo}`);
                 return (
                     <div className="refused-recipients__client">
                         <span>{row.last_ip ?? "?"}</span>
-                        {name && <span className="refused-recipients__client-name">{name}</span>}
+                        {name && (
+                            <>
+                                {" "}
+                                <span className="refused-recipients__client-name">{name}</span>
+                            </>
+                        )}
                     </div>
                 );
             },
-        },
-        {
-            field: "source_count",
-            headerName: t("Sending networks"),
-            size: 140,
-            renderCell: ({ row }: { row: RefusedRecipientRow }) => (
-                <Tooltip
-                    content={t("Distinct IPv4 addresses or IPv6 /64 networks that tried this address")}
-                    placement="top"
-                >
-                    <span>
-                        {row.source_count >= response.max_sources
-                            ? `${response.max_sources}+`
-                            : row.source_count}
-                    </span>
-                </Tooltip>
-            ),
         },
     ];
 
@@ -139,7 +120,9 @@ const RefusedRecipientsDataGrid = ({ domain }: RefusedRecipientsDataGridProps) =
                 </Banner>
                 {rows.length >= response.max_entries && (
                     <Banner type="warning">
-                        {t("Only the {{max}} most recently refused addresses are kept.", { max: response.max_entries })}
+                        {t("The list is full: only the {{max}} most recently refused addresses are kept.", {
+                            max: response.max_entries,
+                        })}
                     </Banner>
                 )}
             </div>

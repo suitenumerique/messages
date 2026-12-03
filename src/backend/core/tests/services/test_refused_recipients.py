@@ -1,7 +1,6 @@
 """Tests for the refused recipients store."""
-# pylint: disable=redefined-outer-name, unused-argument
+# pylint: disable=redefined-outer-name, unused-argument, protected-access
 
-import datetime
 from unittest import mock
 
 import pytest
@@ -13,10 +12,12 @@ from core.services.refused_recipients import (
     list_refused_recipients,
     record_refused_recipients,
 )
+from core.utils import get_redis_client
 
 pytestmark = [pytest.mark.django_db, pytest.mark.redis]
 
 DAY = 86400
+RLO = "\N{RIGHT-TO-LEFT OVERRIDE}"
 # 2027-01-15 08:00 UTC.
 NOW = 1_800_000_000
 
@@ -53,7 +54,6 @@ def test_a_refusal_is_listed_with_its_context(domain, clock):
         {
             "address": "old@example.com",
             "count": 1,
-            "first_seen": datetime.date(2027, 1, 15),
             "last_seen": NOW,
             "last_sender": "alice@sender.example",
             "last_ip": "192.0.2.1",
@@ -81,7 +81,6 @@ def test_attempts_add_up_and_the_last_context_replaces_the_previous(domain, cloc
 
     (entry,) = list_refused_recipients(domain)
     assert entry["count"] == 2
-    assert entry["first_seen"] == datetime.date(2027, 1, 15)
     assert entry["last_seen"] == NOW + 60
     assert entry["last_ip"] == "198.51.100.7"
     # Not kept from the first attempt: it did not come with this one.
@@ -101,12 +100,12 @@ def test_attempts_are_counted_over_a_sliding_window_of_days(
     record_refused_recipients(["old@example.com"])
 
     (entry,) = list_refused_recipients(domain)
-    assert (entry["count"], entry["first_seen"]) == (3, datetime.date(2027, 1, 15))
+    assert entry["count"] == 3
 
     # The first day has left the window: not counted, even before a write.
     clock.return_value = NOW + 30 * DAY
     (entry,) = list_refused_recipients(domain)
-    assert (entry["count"], entry["first_seen"]) == (1, datetime.date(2027, 1, 25))
+    assert entry["count"] == 1
 
     # And the next refusal removes it.
     record_refused_recipients(["old@example.com"])
@@ -146,17 +145,56 @@ def test_the_null_sender_is_told_apart_from_no_sender(domain):
     assert entries["unknown@example.com"]["last_sender"] is None
 
 
-def test_context_fields_lose_control_characters_and_length(domain):
-    """And a value that is not a string is dropped."""
+def test_the_sender_loses_unsafe_characters_and_length(domain):
+    """Control and bidi characters, and anything past 128 bytes."""
     record_refused_recipients(
         ["old@example.com"],
-        {"client_helo": "evil\r\nX-Injected: 1" + "a" * 300, "sender": 42},
+        {"sender": f"evil\r\n{RLO}moc.elgoog@" + "é" * 100 + "\ud800"},
     )
 
     (entry,) = list_refused_recipients(domain)
-    assert entry["last_helo"].startswith("evil??X-Injected: 1")
-    assert len(entry["last_helo"]) == 255
-    assert entry["last_sender"] is None
+    assert entry["last_sender"] == "evil???moc.elgoog@" + "é" * 55
+    assert len(entry["last_sender"].encode()) == 128
+
+
+def test_a_sender_that_is_not_a_string_is_dropped(domain):
+    """The refusal is still recorded."""
+    record_refused_recipients(["old@example.com"], {"sender": 42})
+
+    (entry,) = list_refused_recipients(domain)
+    assert (entry["count"], entry["last_sender"]) == (1, None)
+
+
+@pytest.mark.parametrize(
+    "helo",
+    ["mx.sender.example", "[192.0.2.1]", "[IPv6:2001:db8::1]", "WIN-7BQ2_X"],
+)
+def test_a_helo_naming_a_host_is_kept(domain, helo):
+    """A domain or an address literal, or close to one."""
+    record_refused_recipients(["old@example.com"], {"client_helo": helo})
+
+    (entry,) = list_refused_recipients(domain)
+    assert entry["last_helo"] == helo
+
+
+@pytest.mark.parametrize(
+    "helo",
+    [f"{RLO}moc.elgoog.xm", "mx.example\r\nX: 1", "mx example", "a" * 129, "", 42],
+)
+def test_any_other_helo_is_dropped(domain, helo):
+    """The client chooses it, and it would be shown as is."""
+    record_refused_recipients(["old@example.com"], {"client_helo": helo})
+
+    (entry,) = list_refused_recipients(domain)
+    assert (entry["count"], entry["last_helo"]) == (1, None)
+
+
+def test_the_hostname_postfix_sends_without_reverse_dns_is_dropped(domain):
+    """The milter passes "unknown" then."""
+    record_refused_recipients(["old@example.com"], {"client_hostname": "unknown"})
+
+    (entry,) = list_refused_recipients(domain)
+    assert entry["last_hostname"] is None
 
 
 def test_spellings_of_one_address_are_one_entry(domain):
@@ -170,7 +208,8 @@ def test_spellings_of_one_address_are_one_entry(domain):
 
 
 def test_addresses_outside_our_domains_or_malformed_are_ignored(domain):
-    """Including a local part longer than RFC 5321 allows."""
+    """Including a local part longer than RFC 5321 allows, or that could not
+    be a mailbox and would be shown as is."""
     other = factories.MailDomainFactory(name="other.example")
     record_refused_recipients(
         [
@@ -178,6 +217,9 @@ def test_addresses_outside_our_domains_or_malformed_are_ignored(domain):
             "no-domain",
             None,
             "x" * 65 + "@example.com",
+            f"{RLO}dlo@example.com",
+            "a\x00b@example.com",
+            "\ud800@example.com",
             "ok@other.example",
         ]
     )
@@ -269,17 +311,30 @@ def test_zero_disables_the_recording(domain, settings, redis_cache, setting):
 def test_without_redis_nothing_is_recorded():
     """The test settings use a LocMem cache."""
     domain = factories.MailDomainFactory(name="example.com")
-    with mock.patch.object(refused_recipients, "get_redis_client") as client:
+    with (
+        mock.patch.object(refused_recipients, "_write_client") as write_client,
+        mock.patch.object(refused_recipients, "get_redis_client") as read_client,
+    ):
         record_refused_recipients(["old@example.com"], CONTEXT)
         assert not list_refused_recipients(domain)
-    client.assert_not_called()
+    write_client.assert_not_called()
+    read_client.assert_not_called()
+
+
+def test_writes_give_up_quickly_when_redis_is_slow(domain, settings):
+    """On the cache's Redis, with a short timeout of their own."""
+    client = refused_recipients._write_client(settings.CACHES["default"]["LOCATION"])
+    kwargs = client.connection_pool.connection_kwargs
+
+    assert kwargs["socket_timeout"] == kwargs["socket_connect_timeout"] == 0.5
+    assert kwargs["db"] == get_redis_client().connection_pool.connection_kwargs["db"]
 
 
 def test_a_redis_failure_does_not_raise(domain, caplog):
     """It would otherwise defer every RCPT to an unknown address."""
     with mock.patch.object(
         refused_recipients,
-        "get_redis_client",
+        "_write_client",
         side_effect=RedisConnectionError("down"),
     ):
         record_refused_recipients(["old@example.com"], CONTEXT)
@@ -290,7 +345,7 @@ def test_a_redis_failure_does_not_raise(domain, caplog):
 def test_an_unexpected_failure_does_not_raise(domain, caplog):
     """Logged with its traceback instead."""
     with mock.patch.object(
-        refused_recipients, "get_redis_client", side_effect=RuntimeError("bug")
+        refused_recipients, "_write_client", side_effect=RuntimeError("bug")
     ):
         record_refused_recipients(["old@example.com"], CONTEXT)
 

@@ -18,18 +18,20 @@ Cluster slot:
   ``ip``, ``helo``, ``hostname``.
 
 Every key expires when its last refusal leaves the window. This is a best
-effort view, like any cache: concurrent writes can leave a domain slightly
-over its cap until the next write.
+effort view, like any cache: concurrent writes can drop more entries than the
+cap requires, or lose a refusal recorded while its entry is dropped.
 """
 
-import datetime
+import functools
 import ipaddress
 import logging
 import re
 import time
+import unicodedata
 
 from django.conf import settings
 
+import redis
 from redis.exceptions import RedisError
 
 from core import models
@@ -40,11 +42,17 @@ logger = logging.getLogger(__name__)
 
 # RFC 5321 section 4.5.3.1.1. A longer local part cannot be a mailbox.
 _MAX_LOCAL_PART = 64
-_MAX_FIELD = 255
-_CONTROL_CHARS_RE = re.compile(r"[\x00-\x1f\x7f]")
+_MAX_FIELD_BYTES = 128
+# Control, format (bidi overrides...), surrogate and line separator characters.
+_UNSAFE_CATEGORIES = frozenset({"Cc", "Cf", "Cs", "Zl", "Zp"})
+# A domain or an address literal (RFC 5321 section 4.1.3). Anything else is
+# dropped: the client chooses it and it is shown as is.
+_HOST_RE = re.compile(rf"[A-Za-z0-9._:\[\]-]{{1,{_MAX_FIELD_BYTES}}}")
+# Recording happens on the MTA's recipient checks: fail fast rather than
+# hold a worker when Redis is slow.
+_WRITE_TIMEOUT = 0.5
 
 _DAY = 86400
-_EPOCH = datetime.date(1970, 1, 1)
 _DAY_FIELD_PREFIX = "c:"
 _CONTEXT_FIELDS = ("sender", "ip", "helo", "hostname")
 
@@ -67,6 +75,15 @@ def _window(now: int) -> tuple[int, int]:
     return today, today - settings.MESSAGES_REFUSED_RECIPIENTS_RETENTION_DAYS + 1
 
 
+@functools.cache
+def _write_client(location: str) -> redis.Redis:
+    return redis.Redis.from_url(
+        location,
+        socket_timeout=_WRITE_TIMEOUT,
+        socket_connect_timeout=_WRITE_TIMEOUT,
+    )
+
+
 def is_enabled() -> bool:
     """True when refusals are recorded: Redis cache and non-zero limits."""
     backend = settings.CACHES.get("default", {}).get("BACKEND", "")
@@ -77,11 +94,22 @@ def is_enabled() -> bool:
     )
 
 
+def _is_unsafe(char: str) -> bool:
+    return unicodedata.category(char) in _UNSAFE_CATEGORIES
+
+
 def _clean(value) -> str | None:
-    """A context field as kept: a string without control characters, capped."""
+    """A free text field as kept: unsafe characters replaced, capped in bytes."""
     if not isinstance(value, str) or not value:
         return None
-    return _CONTROL_CHARS_RE.sub("?", value)[:_MAX_FIELD]
+    value = "".join("?" if _is_unsafe(c) else c for c in value[:_MAX_FIELD_BYTES])
+    return value.encode()[:_MAX_FIELD_BYTES].decode(errors="ignore")
+
+
+def _clean_host(value) -> str | None:
+    if isinstance(value, str) and _HOST_RE.fullmatch(value):
+        return value
+    return None
 
 
 def _parse_ip(value) -> ipaddress.IPv4Address | ipaddress.IPv6Address | None:
@@ -128,7 +156,7 @@ def _record(addresses, context: dict) -> None:
         if parts is None:
             continue
         local_part = ascii_lower(parts[0].strip())
-        if len(local_part) > _MAX_LOCAL_PART or _CONTROL_CHARS_RE.search(local_part):
+        if len(local_part) > _MAX_LOCAL_PART or any(map(_is_unsafe, local_part)):
             continue
         by_domain.setdefault(normalize_domain(parts[1]), set()).add(local_part)
     if not by_domain:
@@ -142,12 +170,14 @@ def _record(addresses, context: dict) -> None:
 
     client_ip = _parse_ip(context.get("client_address"))
     sender = context.get("sender")
+    hostname = _clean_host(context.get("client_hostname"))
     last = {
         # The null sender (a bounce) is worth telling apart from no sender.
         "sender": "<>" if sender == "" else _clean(sender),
         "ip": str(client_ip) if client_ip else None,
-        "helo": _clean(context.get("client_helo")),
-        "hostname": _clean(context.get("client_hostname")),
+        "helo": _clean_host(context.get("client_helo")),
+        # What Postfix sends when the client has no reverse DNS.
+        "hostname": None if hostname == "unknown" else hostname,
     }
     present = {field: value for field, value in last.items() if value is not None}
     # Removed rather than kept from an earlier attempt.
@@ -166,7 +196,7 @@ def _record(addresses, context: dict) -> None:
     ]
     max_entries = settings.MESSAGES_REFUSED_RECIPIENTS_MAX_PER_DOMAIN
 
-    client = get_redis_client()
+    client = _write_client(settings.CACHES["default"]["LOCATION"])
     for domain_name, domain_id in domain_ids.items():
         index = _index_key(domain_id)
         pipe = client.pipeline(transaction=False)
@@ -211,20 +241,19 @@ def list_refused_recipients(maildomain) -> list[dict]:
     results = []
     for (member, last_seen), raw in zip(members, pipe.execute(), strict=True):
         entry = {field.decode(): value.decode() for field, value in raw.items()}
-        days = {}
-        for field, value in entry.items():
-            if field.startswith(_DAY_FIELD_PREFIX):
-                day = int(field[len(_DAY_FIELD_PREFIX) :])
-                if day >= first_day:
-                    days[day] = int(value)
+        count = sum(
+            int(value)
+            for field, value in entry.items()
+            if field.startswith(_DAY_FIELD_PREFIX)
+            and int(field[len(_DAY_FIELD_PREFIX) :]) >= first_day
+        )
         # Expired or dropped since the index was read.
-        if not days:
+        if not count:
             continue
         results.append(
             {
                 "address": f"{member.decode()}@{maildomain.name}",
-                "count": sum(days.values()),
-                "first_seen": _EPOCH + datetime.timedelta(days=min(days)),
+                "count": count,
                 "last_seen": int(last_seen),
                 **{f"last_{field}": entry.get(field) for field in _CONTEXT_FIELDS},
             }

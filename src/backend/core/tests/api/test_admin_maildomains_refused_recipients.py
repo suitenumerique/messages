@@ -44,7 +44,7 @@ def test_an_admin_lists_the_refused_recipients(
 ):
     """The list comes with the limits it was kept under."""
     settings.MESSAGES_REFUSED_RECIPIENTS_RETENTION_DAYS = 30
-    settings.MESSAGES_REFUSED_RECIPIENTS_MAX_PER_DOMAIN = 1000
+    settings.MESSAGES_REFUSED_RECIPIENTS_MAX_PER_DOMAIN = 300
     with mock.patch.object(refused_recipients, "_now", return_value=1_800_000_000):
         record_refused_recipients(
             ["old@example.com"],
@@ -59,12 +59,11 @@ def test_an_admin_lists_the_refused_recipients(
     assert {k: v for k, v in data.items() if k != "results"} == {
         "enabled": True,
         "retention_days": 30,
-        "max_entries": 1000,
+        "max_entries": 300,
     }
     (entry,) = data["results"]
     assert entry["address"] == "old@example.com"
     assert entry["count"] == 1
-    assert entry["first_seen"] == "2027-01-15"
     assert entry["last_seen"] == 1_800_000_000
     assert entry["last_sender"] == "alice@sender.example"
     assert entry["last_ip"] == "192.0.2.1"

@@ -11136,15 +11136,7 @@
                     },
                     "count": {
                         "type": "integer",
-                        "description": "Refused attempts."
-                    },
-                    "source_count": {
-                        "type": "integer",
-                        "description": "Distinct sending networks (an IPv4 address, or an IPv6 /64), counted up to max_sources."
-                    },
-                    "first_seen": {
-                        "type": "integer",
-                        "description": "First refusal, unix seconds."
+                        "description": "Refused attempts over the last retention_days UTC days."
                     },
                     "last_seen": {
                         "type": "integer",
@@ -11161,23 +11153,23 @@
                     },
                     "last_helo": {
                         "type": "string",
-                        "nullable": true
+                        "nullable": true,
+                        "description": "As announced by the client, not verified."
                     },
                     "last_hostname": {
                         "type": "string",
-                        "nullable": true
+                        "nullable": true,
+                        "description": "Reverse DNS of the client, when the MTA sends it."
                     }
                 },
                 "required": [
                     "address",
                     "count",
-                    "first_seen",
                     "last_helo",
                     "last_hostname",
                     "last_ip",
                     "last_seen",
-                    "last_sender",
-                    "source_count"
+                    "last_sender"
                 ]
             },
             "RefusedRecipientsResponse": {
@@ -11194,9 +11186,6 @@
                     "max_entries": {
                         "type": "integer"
                     },
-                    "max_sources": {
-                        "type": "integer"
-                    },
                     "results": {
                         "type": "array",
                         "items": {
@@ -11207,7 +11196,6 @@
                 "required": [
                     "enabled",
                     "max_entries",
-                    "max_sources",
                     "results",
                     "retention_days"
                 ]

@@ -11,12 +11,8 @@
  */
 export type RefusedRecipient = {
   address: string;
-  /** Refused attempts. */
+  /** Refused attempts over the last retention_days UTC days. */
   count: number;
-  /** Distinct sending networks (an IPv4 address, or an IPv6 /64), counted up to max_sources. */
-  source_count: number;
-  /** First refusal, unix seconds. */
-  first_seen: number;
   /** Last refusal, unix seconds. */
   last_seen: number;
   /**
@@ -26,8 +22,14 @@ export type RefusedRecipient = {
   last_sender: string | null;
   /** @nullable */
   last_ip: string | null;
-  /** @nullable */
+  /**
+   * As announced by the client, not verified.
+   * @nullable
+   */
   last_helo: string | null;
-  /** @nullable */
+  /**
+   * Reverse DNS of the client, when the MTA sends it.
+   * @nullable
+   */
   last_hostname: string | null;
 };

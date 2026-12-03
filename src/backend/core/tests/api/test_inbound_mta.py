@@ -9,13 +9,15 @@ import logging
 from unittest.mock import ANY, patch
 
 from django.conf import settings
+from django.core.signals import request_finished
+from django.db import close_old_connections
 from django.test import override_settings
 
 import jwt
 import pytest
 from redis.exceptions import ConnectionError as RedisConnectionError
 from rest_framework import status
-from rest_framework.test import APIClient
+from rest_framework.test import APIClient, APIRequestFactory, force_authenticate
 
 from core import enums, factories, models
 from core.api.viewsets.inbound import mta as mta_views
@@ -1071,7 +1073,7 @@ class TestMTACheckRecipients:
 
         body = json.dumps({"addresses": ["gone@validdomain.com"]}).encode("utf-8")
         with patch(
-            "core.services.refused_recipients.get_redis_client",
+            "core.services.refused_recipients._write_client",
             side_effect=RedisConnectionError("down"),
         ):
             response = api_client.post(
@@ -1083,6 +1085,50 @@ class TestMTACheckRecipients:
 
         assert response.status_code == status.HTTP_200_OK
         assert response.json() == {"gone@validdomain.com": False}
+
+    def test_refused_recipients_are_recorded_once_the_verdict_is_sent(self):
+        """When the server closes the response, so the MTA does not wait."""
+        models.MailDomain.objects.create(name="validdomain.com")
+        data = {"addresses": ["gone@validdomain.com"], "client_helo": "mx.example"}
+        request = APIRequestFactory().post(
+            "/api/v1.0/inbound/mta/check/", data, format="json"
+        )
+        force_authenticate(request, user=models.User())
+        view = mta_views.InboundMTAViewSet.as_view({"post": "check"})
+
+        with patch.object(mta_views, "record_refused_recipients") as record:
+            response = view(request)
+            assert response.data == {"gone@validdomain.com": False}
+            record.assert_not_called()
+
+            # As Django's test client does: the test database connection
+            # must stay open.
+            request_finished.disconnect(close_old_connections)
+            try:
+                response.close()
+            finally:
+                request_finished.connect(close_old_connections)
+
+        record.assert_called_once_with(["gone@validdomain.com"], data)
+
+    def test_nothing_is_recorded_when_every_recipient_exists(
+        self, api_client, valid_jwt_token
+    ):
+        """No work left once the response is sent."""
+        maildomain = models.MailDomain.objects.create(name="validdomain.com")
+        models.Mailbox.objects.create(local_part="recipient", domain=maildomain)
+
+        body = json.dumps({"addresses": ["recipient@validdomain.com"]}).encode()
+        with patch.object(mta_views, "record_refused_recipients") as record:
+            response = api_client.post(
+                "/api/v1.0/inbound/mta/check/",
+                data=body,
+                content_type="application/json",
+                HTTP_AUTHORIZATION=f"Bearer {valid_jwt_token(body, {})}",
+            )
+
+        assert response.json() == {"recipient@validdomain.com": True}
+        record.assert_not_called()
 
     def test_check_recipients_invalid_token(self, api_client, valid_jwt_token):
         """Test checking recipients with invalid JWT token."""
