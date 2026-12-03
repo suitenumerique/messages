@@ -29,6 +29,7 @@ from core.mda.inbound import (
     deliver_inbound_message,
 )
 from core.mda.raw_mime import remove_mime_headers
+from core.services.refused_recipients import record_refused_recipients
 
 logger = logging.getLogger(__name__)
 
@@ -248,6 +249,25 @@ class MTAJWTAuthentication(BaseAuthentication):
         return 'Bearer realm="MTA"'
 
 
+class _ResponseThen(Response):
+    """A response that runs ``callback`` once sent to the client.
+
+    The server calls ``close()`` after writing the response. ``callback`` runs
+    before ``super().close()`` sends ``request_finished``, which may close the
+    database connection.
+    """
+
+    def __init__(self, data, callback):
+        super().__init__(data)
+        self._callback = callback
+
+    def close(self):
+        try:
+            self._callback()
+        finally:
+            super().close()
+
+
 class InboundMTAViewSet(viewsets.GenericViewSet):
     """Handles incoming email messages from MTA (Mail Transfer Agent)."""
 
@@ -273,7 +293,12 @@ class InboundMTAViewSet(viewsets.GenericViewSet):
 
         local_addresses = check_local_recipients(addresses)
         results = {address: address in local_addresses for address in addresses}
-        return Response(results)
+        refused = [address for address, local in results.items() if not local]
+        if not refused:
+            return Response(results)
+        # The SMTP context next to ``addresses`` is optional: an older MTA
+        # sends none of it.
+        return _ResponseThen(results, lambda: record_refused_recipients(refused, data))
 
     @extend_schema(exclude=True)
     @action(

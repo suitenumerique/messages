@@ -202,7 +202,7 @@ class _ScriptedMDA:
         self.delivered: list[dict] = []
         self.accepted = 0
 
-    async def check_recipient(self, address, session=None):
+    async def check_recipient(self, address, session=None, **_context):
         self.checked.append(address)
         answer = self.checks.pop(0) if self.checks else "yes"
         if answer == "temp":

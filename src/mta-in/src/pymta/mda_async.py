@@ -5,7 +5,8 @@ runs in an asyncio event loop, where a blocking call would freeze the whole
 server, so the same JWT contract is implemented here on httpx.
 
 * ``POST /inbound/mta/check/``: ``application/json`` body
-  ``{"addresses": [...]}``, answered with ``{addr: bool}``.
+  ``{"addresses": [...]}`` plus the SMTP context (sender, client address,
+  HELO), answered with ``{addr: bool}``.
 * ``POST /inbound/mta/deliver/``: an ``ENVELOPED_CONTENT_TYPE`` body, the
   envelope (sender, recipients, client info, size) as one line of JSON, a
   newline, then the message. The milter still sends the older form,
@@ -474,9 +475,28 @@ class MDAClient:
             logger.warning("mda_unexpected_status", extra=fields)
         return result, True
 
-    async def check_recipient(self, address: str, session: str | None = None) -> MDAResult:
-        """Ask the MDA whether a single recipient mailbox exists."""
-        body = json.dumps({"addresses": [address]}, separators=(",", ":")).encode("utf-8")
+    async def check_recipient(
+        self,
+        address: str,
+        session: str | None = None,
+        *,
+        sender: str | None = None,
+        client_address: str | None = None,
+        client_helo: str | None = None,
+    ) -> MDAResult:
+        """Ask the MDA whether a single recipient mailbox exists.
+
+        The SMTP context around ``addresses`` is only kept by the MDA for the
+        refusals it lists to domain admins; an MDA older than these fields
+        ignores them.
+        """
+        payload = {
+            "addresses": [address],
+            "sender": sender,
+            "client_address": client_address,
+            "client_helo": client_helo,
+        }
+        body = json.dumps(payload, separators=(",", ":")).encode("utf-8")
         return await self._post(
             "inbound/mta/check/",
             "application/json",

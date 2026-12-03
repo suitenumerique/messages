@@ -191,6 +191,8 @@ export * from "./push_channel_create_request";
 export * from "./push_channel_create_type_enum";
 export * from "./read_message_template";
 export * from "./read_message_template_metadata";
+export * from "./refused_recipient";
+export * from "./refused_recipients_response";
 export * from "./regenerated_secret_response";
 export * from "./reset_password_error";
 export * from "./reset_password_internal_server_error";
