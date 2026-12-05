@@ -32,6 +32,7 @@ from core.ai.utils import (
 from core.mda.addresses import address_local_part, normalize_address
 from core.services.importer.labels import (
     compute_labels_and_flags,
+    handle_duplicate_message,
 )
 
 logger = logging.getLogger(__name__)
@@ -282,6 +283,12 @@ def _create_message_from_inbound(  # pylint: disable=too-many-arguments
                 existing_message = models.Message.objects.filter(
                     blob__sha256=raw_sha256, thread__accesses__mailbox=mailbox
                 ).first()
+                # deliver_inbound_message merges a copy matched on its
+                # Message-ID; one matched on its bytes is merged here.
+                if existing_message and imap_labels:
+                    handle_duplicate_message(
+                        existing_message, parsed_email, imap_labels, imap_flags, mailbox
+                    )
             if existing_message:
                 logger.info(
                     "Duplicate inbound message %s (MIME ID: %s) in mailbox %s; "
@@ -494,6 +501,8 @@ def _create_message_from_inbound(  # pylint: disable=too-many-arguments
                 # Extract flags handled via ThreadAccess (not Message fields)
                 import_is_unread = message_flags.pop("is_unread", True)
                 import_is_starred = message_flags.pop("_starred", False)
+                if message_flags.pop("_filed", False):
+                    message_flags.setdefault("is_archived", True)
 
                 for flag, value in message_flags.items():
                     if hasattr(message, flag):

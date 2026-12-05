@@ -17,6 +17,8 @@ from core.services.importer.pst import (
     _SENT_TIME_ATTRS,
     FLAG_STATUS_FOLLOWUP,
     FOLDER_TYPE_DELETED,
+    FOLDER_TYPE_INBOX,
+    FOLDER_TYPE_NORMAL,
     FOLDER_TYPE_OUTBOX,
     FOLDER_TYPE_SENT,
     MAX_FOLDER_DEPTH,
@@ -56,6 +58,7 @@ from core.services.importer.pst import (
     _extract_sender_from_mapi,
     _get_message_timestamp,
     _parse_display_recipients,
+    _pst_labels_flags,
     _reconstruct_plan_item,
     assert_pst_readable,
     count_pst_messages,
@@ -1918,6 +1921,17 @@ class TestFolderPaths:
         assert folder_type == FOLDER_TYPE_SENT
         # Label is just the subfolder name, no "Sent Items/" prefix
         assert folder_path == "Archives 2024"
+
+    def test_only_the_inbox_itself_is_marked_inbox(self):
+        """The Inbox folder reports INBOX; its subfolders and other folders
+        report their path, so the import files them out of the inbox."""
+        assert _pst_labels_flags(FOLDER_TYPE_INBOX, "", 0, None)[0] == ["INBOX"]
+        assert _pst_labels_flags(FOLDER_TYPE_INBOX, "Clients", 0, None)[0] == [
+            "Clients"
+        ]
+        assert _pst_labels_flags(FOLDER_TYPE_NORMAL, "Archive", 0, None)[0] == [
+            "Archive"
+        ]
 
 
 # --- is_sender marking tests ---
