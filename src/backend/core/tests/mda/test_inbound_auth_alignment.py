@@ -9,6 +9,7 @@ from core.mda.inbound_auth import (
     VERDICT_FORGED,
     VERDICT_UNVERIFIED,
     check_inbound_authentication,
+    dmarc_checked,
     from_is_authenticated,
 )
 
@@ -129,3 +130,81 @@ class TestFromIsAuthenticated:
             is False
         )
         assert from_is_authenticated({}, config, None, arc=None) is False
+
+
+class TestDmarcChecked:
+    """A DMARC result exists only when a check gave one."""
+
+    PARSED = parse_email(RAW_EMAIL)
+    ARC = {
+        "trusted": True,
+        "sealer": "relay.example",
+        "aar": "i=2; mx; dmarc=none",
+        "dnsfail": False,
+    }
+
+    @pytest.mark.parametrize("config", [{}, {"inbound_auth": "native"}])
+    def test_no_dmarc_check(self, config):
+        assert dmarc_checked(self.PARSED, config) is False
+
+    @pytest.mark.parametrize(
+        "symbols, expected",
+        [
+            ({"DMARC_POLICY_ALLOW": {}}, True),
+            ({"DMARC_NA": {}}, True),
+            ({"DMARC_NA": {"options": ["example.com"]}}, True),
+            ({"DMARC_NA": {"options": ["Duplicate From header"]}}, False),
+            ({"DMARC_NA": {"options": ["No domain in From header"]}}, False),
+            ({"DMARC_NA": {"options": ["No From header"]}}, False),
+            (
+                {"DMARC_POLICY_SOFTFAIL": {"options": ["x : No valid DKIM", "none"]}},
+                True,
+            ),
+            # A failed p=quarantine policy, sampled out by pct.
+            (
+                {
+                    "DMARC_POLICY_SOFTFAIL": {
+                        "options": ["x : No valid DKIM", "quarantine", "sampled_out"]
+                    }
+                },
+                False,
+            ),
+            ({"DMARC_POLICY_SOFTFAIL": {}}, False),
+            ({"DMARC_POLICY_REJECT": {}}, True),
+            ({"R_DKIM_NA": {}}, False),
+        ],
+    )
+    def test_rspamd(self, symbols, expected):
+        config = {"inbound_auth": "rspamd"}
+        assert dmarc_checked(self.PARSED, config, {"symbols": symbols}) is expected
+
+    def test_rspamd_without_result(self):
+        assert dmarc_checked(self.PARSED, {"inbound_auth": "rspamd"}, None) is False
+
+    def test_arc_needs_a_trusted_seal(self):
+        config = {"inbound_auth": "arc", "trusted_arc_sealers": ["relay.example"]}
+        assert dmarc_checked({}, config, arc=self.ARC) is True
+        assert dmarc_checked({}, config, arc={**self.ARC, "trusted": False}) is False
+        assert (
+            dmarc_checked({}, config, arc={**self.ARC, "aar": "i=2; mx; dkim=none"})
+            is False
+        )
+        assert dmarc_checked({}, config, arc=None) is False
+
+    def test_authentication_results_needs_a_trusted_header(self):
+        config = {"inbound_auth": "authentication-results"}
+        with_dmarc = {
+            "headers": [
+                {"name": "Authentication-Results", "value": "mx; dmarc=none"},
+                {"name": "Received", "value": "from hop0"},
+            ]
+        }
+        without_dmarc = {
+            "headers": [
+                {"name": "Authentication-Results", "value": "mx; dkim=none"},
+                {"name": "Received", "value": "from hop0"},
+            ]
+        }
+        assert dmarc_checked(with_dmarc, config) is True
+        assert dmarc_checked(without_dmarc, config) is False
+        assert dmarc_checked({"headers": []}, config) is False

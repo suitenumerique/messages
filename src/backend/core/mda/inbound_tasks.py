@@ -285,10 +285,11 @@ def _itip_reply_to_apply(ctx, inbound_message, mailbox, deferral_expired):
         inbound_message.is_internal or ctx.from_authenticated
     ):
         auth_verdict = "none"
+    # Apply an unverified reply only when DMARC ran. Then a forged reply from
+    # a domain that enforces DMARC gets the "fail" verdict and does not apply.
+    apply_unverified = settings.CALDAV_ITIP_REPLY_APPLY_UNVERIFIED and ctx.dmarc_checked
     ics, itip_flag, attendee = itip.evaluate_inbound_reply(
-        ctx.parsed_email,
-        auth_verdict,
-        settings.CALDAV_ITIP_REPLY_APPLY_UNVERIFIED,
+        ctx.parsed_email, auth_verdict, apply_unverified
     )
     # Without a calendar backend, the flag would claim an update that never
     # happens.

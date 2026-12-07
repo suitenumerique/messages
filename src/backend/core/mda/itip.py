@@ -148,6 +148,16 @@ def evaluate_inbound_reply(parsed_email, auth_verdict, apply_unverified):
     should_apply, flag = decide(auth_verdict, apply_unverified)
     if not should_apply:
         return None, None, None
+    # The parsed addresses keep only the first From header. A check of the
+    # sender can read another one, and rspamd does not check DMARC then.
+    from_headers = [
+        header
+        for header in parsed_email.get("headers") or []
+        if isinstance(header, dict) and (header.get("name") or "").lower() == "from"
+    ]
+    if len(from_headers) > 1:
+        logger.info("iTIP REPLY has %d From headers; skipping", len(from_headers))
+        return None, None, None
     # Not ``str.lower()``: it maps some non-ASCII letters to ASCII letters, and
     # the sender would then match the address of another attendee.
     senders = {

@@ -3672,6 +3672,16 @@ END:VCALENDAR
 """
 
 
+# Options of DMARC_POLICY_SOFTFAIL, as rspamd gives them.
+_SOFTFAIL_NONE = ["corp.example : No valid SPF", "corp.example : No valid DKIM", "none"]
+_SOFTFAIL_SAMPLED_OUT = [
+    "corp.example : No valid SPF",
+    "corp.example : No valid DKIM",
+    "quarantine",
+    "sampled_out",
+]
+
+
 @pytest.mark.django_db()
 class TestApplyReplyInboundE2E:
     """Full-stack: a REPLY email through the MTA deliver endpoint updates the
@@ -3687,8 +3697,10 @@ class TestApplyReplyInboundE2E:
         )
         put_event(uid, ics)
 
-    def _deliver(self, recipient, uid, partstat="ACCEPTED", attendee=None):
-        eml = _INBOUND_REPLY_EML.format(
+    def _deliver(  # pylint: disable=too-many-arguments
+        self, recipient, uid, partstat="ACCEPTED", attendee=None, eml=_INBOUND_REPLY_EML
+    ):
+        eml = eml.format(
             attendee=attendee or self.ATTENDEE,
             recipient=recipient,
             token=uuid.uuid4().hex,
@@ -3812,6 +3824,9 @@ class TestApplyReplyInboundE2E:
         expected,
     ):
         settings.CALDAV_ITIP_REPLY_ENABLED = True
+        # This test checks the alignment of From. The flag applies unverified
+        # replies, so turn it off.
+        settings.CALDAV_ITIP_REPLY_APPLY_UNVERIFIED = False
         settings.SPAM_CONFIG = {"inbound_auth": "rspamd"}
         calendar_url, put_event = radicale_with_calendar
         uid = "e2e-aligned@example.com"
@@ -3824,6 +3839,86 @@ class TestApplyReplyInboundE2E:
             self._deliver(str(mailbox), uid)
 
         assert self._partstat(calendar_url, uid) == expected
+
+    @pytest.mark.parametrize(
+        "spam_config, symbols, expected",
+        [
+            # No DKIM, and the From domain has no DMARC policy.
+            ({"inbound_auth": "rspamd"}, {"DMARC_NA": {}}, "ACCEPTED"),
+            # No DKIM, and DMARC fails on a domain with p=none.
+            (
+                {"inbound_auth": "rspamd"},
+                {"DMARC_POLICY_SOFTFAIL": {"options": _SOFTFAIL_NONE}},
+                "ACCEPTED",
+            ),
+            # DMARC fails on a domain with p=quarantine, sampled out by pct.
+            (
+                {"inbound_auth": "rspamd"},
+                {"DMARC_POLICY_SOFTFAIL": {"options": _SOFTFAIL_SAMPLED_OUT}},
+                "NEEDS-ACTION",
+            ),
+            # DMARC fails on a domain that enforces it.
+            ({"inbound_auth": "rspamd"}, {"DMARC_POLICY_REJECT": {}}, "NEEDS-ACTION"),
+            # Rspamd does not check DMARC: the From header is not usable.
+            (
+                {"inbound_auth": "rspamd"},
+                {"DMARC_NA": {"options": ["No domain in From header"]}},
+                "NEEDS-ACTION",
+            ),
+            # No DMARC result, for example after a DNS failure.
+            ({"inbound_auth": "rspamd"}, {}, "NEEDS-ACTION"),
+            ({"inbound_auth": "native"}, {}, "NEEDS-ACTION"),
+            ({}, {}, "NEEDS-ACTION"),
+        ],
+    )
+    def test_unverified_reply_applies_when_dmarc_ran(
+        self,
+        settings,
+        mailbox,
+        caldav_channel,
+        radicale_with_calendar,
+        spam_config,
+        symbols,
+        expected,
+    ):
+        settings.CALDAV_ITIP_REPLY_ENABLED = True
+        settings.SPAM_CONFIG = spam_config
+        calendar_url, put_event = radicale_with_calendar
+        uid = "e2e-unverified@example.com"
+        self._seed(put_event, uid, str(mailbox))
+
+        with mock.patch(
+            "core.mda.spam.call_rspamd",
+            return_value=("no action", None, {"symbols": symbols}),
+        ):
+            self._deliver(str(mailbox), uid)
+
+        assert self._partstat(calendar_url, uid) == expected
+
+    @pytest.mark.parametrize(
+        "second_from", ["attendee@corp.example", "other@corp.example"]
+    )
+    def test_reply_with_two_from_headers_does_not_apply(
+        self, settings, mailbox, caldav_channel, radicale_with_calendar, second_from
+    ):
+        settings.CALDAV_ITIP_REPLY_ENABLED = True
+        settings.SPAM_CONFIG = {"inbound_auth": "rspamd"}
+        calendar_url, put_event = radicale_with_calendar
+        uid = "e2e-two-from@example.com"
+        self._seed(put_event, uid, str(mailbox))
+        eml = _INBOUND_REPLY_EML.replace(
+            "From: {attendee}\n", f"From: {{attendee}}\nFrom: {second_from}\n"
+        )
+
+        # The DMARC result of a domain without a DMARC record. Without the
+        # check of the From headers, the reply would apply.
+        with mock.patch(
+            "core.mda.spam.call_rspamd",
+            return_value=("no action", None, {"symbols": {"DMARC_NA": {}}}),
+        ):
+            self._deliver(str(mailbox), uid, eml=eml)
+
+        assert self._partstat(calendar_url, uid) == "NEEDS-ACTION"
 
     def test_internal_reply_applies_without_inbound_auth(
         self, settings, mailbox, caldav_channel, radicale_with_calendar

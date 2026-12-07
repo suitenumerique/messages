@@ -595,14 +595,12 @@ class Base(Configuration):
     CALDAV_ITIP_REPLY_ENABLED = values.BooleanValue(
         False, environ_name="CALDAV_ITIP_REPLY_ENABLED", environ_prefix=None
     )
-    # Also apply the REPLYs whose From address is not proven, and flag them as
-    # unverified. By default, a REPLY needs a passing DKIM signature, no DMARC
-    # fail, and an aligned From. With native, the DKIM signature of the From
-    # domain gives the alignment. With rspamd, a DMARC pass or a DKIM signature
-    # of the From domain gives it. With arc and authentication-results, only a
-    # DMARC pass gives it. Only safe where From cannot be forged.
+    # Also apply a REPLY when its From address is not proven. The postmark
+    # flags it as unverified. A REPLY that fails DMARC never applies. The
+    # REPLY needs a DMARC result from the inbound_auth mode rspamd, arc or
+    # authentication-results. The native mode does not check DMARC.
     CALDAV_ITIP_REPLY_APPLY_UNVERIFIED = values.BooleanValue(
-        False,
+        True,
         environ_name="CALDAV_ITIP_REPLY_APPLY_UNVERIFIED",
         environ_prefix=None,
     )
