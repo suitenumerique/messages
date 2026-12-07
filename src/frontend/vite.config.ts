@@ -103,6 +103,7 @@ export default defineConfig({
     'MOBILE_DEV_SERVER_URL',
     'MOBILE_OTA_SIGNING_PUBLIC_KEY_B64',
     'MOBILE_AUTH_SCHEME',
+    'MOBILE_ASK_MAIL_DOMAIN',
   ],
   build: {
     outDir: 'dist',

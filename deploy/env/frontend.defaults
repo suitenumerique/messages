@@ -27,6 +27,10 @@ MOBILE_APP_NAME=
 ## gitignored generated.xcconfig, never through project.pbxproj.
 MOBILE_IOS_TEAM_ID=
 
+## True asks for the mail domain at first launch instead of using
+## NEXT_PUBLIC_API_ORIGIN, so one build reaches every deployment (OTA is off then).
+MOBILE_ASK_MAIL_DOMAIN=False
+
 ## Mobile hot reload (Capacitor). Baked as the WebView's server.url at
 ## `cap sync` (capacitor.config.ts): the app loads the JS straight from the
 ## Vite dev server — changes apply through HMR, no rebuild/reinstall. The

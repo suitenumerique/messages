@@ -162,7 +162,7 @@ export const resumeNativeLogin = (url: string): void => {
  * with a deep link carrying a one-time token, exchanged here (with the
  * PKCE verifier) for the session cookie.
  */
-export const nativeLogin = async (): Promise<void> => {
+export const nativeLogin = async (loginHint?: string): Promise<void> => {
   try {
     const scheme = AUTH_CALLBACK_SCHEME;
     const codeVerifier = generateCodeVerifier();
@@ -174,6 +174,7 @@ export const nativeLogin = async (): Promise<void> => {
       getRequestUrl("/api/v1.0/authenticate/", {
         mobile_scheme: scheme,
         code_challenge: codeChallenge,
+        ...(loginHint && { login_hint: loginHint }),
       }),
       scheme,
     );
