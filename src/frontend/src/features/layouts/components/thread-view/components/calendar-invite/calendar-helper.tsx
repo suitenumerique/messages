@@ -5,6 +5,7 @@ import {
     IcsRecurrenceRule,
 } from "ts-ics";
 import { Contact } from "@/features/api/gen/models";
+import MailHelper from "@/features/utils/mail-helper";
 
 /**
  * Convert an ICS duration to milliseconds
@@ -20,15 +21,62 @@ export function durationToMs(d: IcsDuration): number {
 }
 
 /**
- * Compute the end Date from an event that may use end or duration
+ * Return the offset of `timeZone` from UTC at `date`, in milliseconds.
+ *
+ * Throws a RangeError when the browser does not know `timeZone`.
+ */
+function zoneOffsetMs(date: Date, timeZone: string): number {
+    const parts = Object.fromEntries(
+        new Intl.DateTimeFormat("en-US", {
+            timeZone,
+            hourCycle: "h23",
+            year: "numeric",
+            month: "numeric",
+            day: "numeric",
+            hour: "numeric",
+            minute: "numeric",
+            second: "numeric",
+        })
+            .formatToParts(date)
+            .map((part) => [part.type, Number(part.value)]),
+    );
+    const wallClock = Date.UTC(
+        parts.year, parts.month - 1, parts.day, parts.hour, parts.minute, parts.second,
+    );
+    return wallClock - (date.getTime() - date.getUTCMilliseconds());
+}
+
+/**
+ * Compute the end Date from an event that may use end or duration.
+ *
+ * RFC 5545 section 3.8.5.3: the days and weeks of a DURATION are nominal,
+ * so they keep the wall-clock time of the start zone across a DST change.
+ * The other parts are exact. Without a known zone, all parts are exact.
  */
 export function getEventEnd(event: IcsEvent | undefined): Date | undefined {
     if (!event) return undefined;
     if (event.end) return event.end.date;
-    if (event.duration && event.start) {
-        return new Date(event.start.date.getTime() + durationToMs(event.duration));
+    if (!event.duration || !event.start) return undefined;
+    const start = event.start.date;
+    const end = new Date(start.getTime() + durationToMs(event.duration));
+    const zone = event.start.local?.timezone;
+    if (!zone || !(event.duration.weeks || event.duration.days)) return end;
+    const nominalMs = ((event.duration.weeks ?? 0) * 7 + (event.duration.days ?? 0)) * 86400000;
+    const exactMs = durationToMs(event.duration) - nominalMs;
+    try {
+        // The wall-clock time after the days, written as if it were UTC.
+        const wallClock = start.getTime() + zoneOffsetMs(start, zone) + nominalMs;
+        const isValid = (offset: number) =>
+            zoneOffsetMs(new Date(wallClock - offset), zone) === offset;
+        const before = zoneOffsetMs(new Date(wallClock - 86400000), zone);
+        const after = zoneOffsetMs(new Date(wallClock + 86400000), zone);
+        // Like Python with fold=0: a skipped or a repeated time takes the
+        // offset from before the change.
+        const offset = isValid(after) && !isValid(before) ? after : before;
+        return new Date(wallClock - offset + exactMs);
+    } catch {
+        return end;
     }
-    return undefined;
 }
 
 /**
@@ -69,6 +117,22 @@ export function collapseRecurringEvents(events: IcsEvent[]): IcsEvent[] {
 export { TextHelper } from "@/features/utils/text-helper";
 
 /**
+ * Return the guest who proposes a new time in an iTIP COUNTER.
+ *
+ * The proposer is the only attendee who is not the organizer. When the
+ * message lists several guests, the proposer is unknown.
+ */
+export function findCounterProposer(event: IcsEvent): IcsAttendee | undefined {
+    const organizer = event.organizer?.email
+        ? MailHelper.asciiLower(event.organizer.email)
+        : undefined;
+    const guests = (event.attendees ?? []).filter(
+        (a) => a.email && MailHelper.asciiLower(a.email) !== organizer,
+    );
+    return guests.length === 1 ? guests[0] : undefined;
+}
+
+/**
  * Detect all-day events by checking if start/end are both at midnight.
  * Checks both local and UTC midnight because ICS VALUE=DATE fields are
  * represented as UTC midnight by ts-ics, while dates constructed in local
@@ -84,15 +148,49 @@ export function isAllDayEvent(start: Date, end?: Date): boolean {
 }
 
 /**
- * Format a date range for display, handling all-day events and same-day events
+ * Return a DATE value or a floating DATE-TIME as the same wall-clock time in
+ * local time.
+ *
+ * ts-ics gives these values as if they were UTC. A local format of that
+ * instant shows another time, and west of UTC another day.
+ */
+export function floatingToLocal(value: Date): Date {
+    return new Date(
+        value.getUTCFullYear(),
+        value.getUTCMonth(),
+        value.getUTCDate(),
+        value.getUTCHours(),
+        value.getUTCMinutes(),
+        value.getUTCSeconds(),
+    );
+}
+
+/**
+ * Tell if the property `name` of the first VEVENT is a floating DATE-TIME:
+ * no TZID and no "Z". After parsing, ts-ics does not keep this.
+ */
+export function isFloatingDateTime(icsContent: string, name: string): boolean {
+    const unfolded = icsContent.replace(/\r?\n[ \t]/g, "");
+    // A VTIMEZONE also has DTSTART lines, so start at the VEVENT.
+    const vevent = unfolded.slice(Math.max(unfolded.search(/^BEGIN:VEVENT/im), 0));
+    const line = new RegExp(`^${name}((?:;[^:\\r\\n]*)?):([^\\r\\n]*)$`, "im").exec(vevent);
+    if (!line) return false;
+    return !/;TZID=/i.test(line[1]) && /T\d{6}$/i.test(line[2].trim());
+}
+
+/**
+ * Format a date range for display, handling all-day events and same-day events.
+ *
+ * Without `allDay`, the range is all-day when it starts and ends at midnight.
+ * A timed event from midnight to midnight then shows as all-day, so give the
+ * flag when the source knows it.
  */
 export function formatEventDateRange(
     start: Date,
     end: Date | undefined,
     language: string,
+    allDay: boolean = isAllDayEvent(start, end),
 ): string {
-    const allDay = isAllDayEvent(start, end);
-
     const dateFormatter = new Intl.DateTimeFormat(language, {
         weekday: "long",
         year: "numeric",
@@ -103,8 +201,15 @@ export function formatEventDateRange(
     if (allDay) {
         const startDate = dateFormatter.format(start);
         if (!end) return startDate;
-        // All-day events: end date is exclusive in ICS (next day at midnight)
-        const adjustedEnd = new Date(end.getTime() - 86400000);
+        // The ICS end date is exclusive. Subtract one calendar day, not 24 hours,
+        // because a day is 23 hours long across a DST change. The end is at
+        // local midnight or at UTC midnight: subtract the day in that time.
+        const adjustedEnd = new Date(end);
+        if (end.getHours() === 0) {
+            adjustedEnd.setDate(adjustedEnd.getDate() - 1);
+        } else {
+            adjustedEnd.setUTCDate(adjustedEnd.getUTCDate() - 1);
+        }
         if (start.toDateString() === adjustedEnd.toDateString()) {
             return startDate; // Single all-day event
         }
