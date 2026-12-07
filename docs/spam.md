@@ -16,8 +16,9 @@ mail, runs these steps in order:
 2. **ARC** — holds (`RETRY`) a message whose *trusted* ARC seal couldn't be
    verified because of a DNS failure (only when `trusted_arc_sealers` is set).
    See [ARC relay-trust](#arc-relay-trust).
-3. **Hardcoded rules** — deterministic `header_match` rules **and** `arc_verdict`
-   relay-trust rules from config.
+3. **Hardcoded rules** — deterministic `header_match` rules, `arc_verdict`
+   relay-trust rules **and** `sender_trust` rules (see
+   [Trusted senders](#trusted-senders)) from config.
 4. **rspamd** — native `/checkv2` scan.
 5. **Inbound authentication** — DKIM/DMARC verdict (SPF indirectly).
 6. **After-spam webhooks** (`message.delivering`, then `message.delivered`).
@@ -80,7 +81,9 @@ fail-open)** rather than delivered unchecked — see deferral below.
 
 DKIM/DMARC symbols from the same `/checkv2` response are reused by the inbound
 authentication step (below) when it runs in `rspamd` mode, so a message is only
-scanned once.
+scanned once. When a `sender_trust` rule needs the authentication verdict before
+rspamd, the order flips: the check fetches the response and the rspamd step
+reuses it, errors included.
 
 ## Configuration: global and per-domain
 
@@ -113,7 +116,7 @@ global → mail domain. (A future enhancement could add a per-mailbox layer.)
 | `inbound_auth`   | string | Sender-auth backend: `native`, `rspamd`, `arc`, or `authentication-results`. Omit/empty to disable DKIM/DMARC checks. |
 | `trusted_relays` | int    | Number of sender-side `Received`/`Authentication-Results` blocks to trust, counting from the boundary our own MTA prepends. Default `0` (trust only our own hop). Raise this when a fixed upstream gateway sits in front. Not used by `inbound_auth: "arc"`. |
 | `trusted_arc_sealers` | list | ARC sealer `d=` allowlist. **Fail closed: `[]` (or absent) trusts nothing** — you must list your sealers. Used by `inbound_auth: "arc"` and by `arc_verdict` rules, and enables the ARC `RETRY`-on-DNS-failure hold (see [ARC relay-trust](#arc-relay-trust)). |
-| `rules`          | list   | Ordered rules — `header_match` / `header_match_regex` **or** `arc_verdict` trust conditions — with action `spam` / `ham` / `drop` (see below). |
+| `rules`          | list   | Ordered rules — `header_match` / `header_match_regex`, `arc_verdict` **or** `sender_trust` conditions — with action `spam` / `ham` / `inbox` / `drop` (see below). |
 
 ### Related settings
 
@@ -300,7 +303,8 @@ one condition plus an `action`:
 | `header_match`       | Literal `Header-Name: value` (case-insensitive). Must contain a colon. |
 | `header_match_regex` | Regex alternative, full-match, case-insensitive. |
 | `arc_verdict`        | ARC relay-trust condition — `trusted` / `untrusted` (see [ARC relay-trust](#arc-relay-trust)). |
-| `action`             | `spam` / `reject` → mark spam; `ham` / `no action` → mark not-spam; `drop` → discard the message (no `Message` row). Default `spam`. |
+| `sender_trust`       | Whether the mailbox already wrote to the authenticated sender — `trusted` / `unknown` (see [Trusted senders](#trusted-senders)). |
+| `action`             | `spam` / `reject` → mark spam; `ham` / `no action` → mark not-spam, skipping rspamd; `inbox` → no Junk over the spam score: rspamd still scans, and its Junk verdict becomes a "likely spam" banner unless the antivirus raised it; `drop` → discard the message (no `Message` row). Default `spam`. |
 
 Header rules honor `trusted_relays`: only headers within the trusted window (the
 most recent `trusted_relays + 1` header blocks, newest first) are considered, so
@@ -385,6 +389,72 @@ Webhook channels are scoped **global / maildomain / mailbox** and must have
 a rspamd outage that forces a `RETRY` doesn't re-invoke an already-successful
 before-spam webhook.
 
+## Trusted senders
+
+A sender the recipient mailbox has already written to is a known correspondent.
+A `sender_trust` rule acts on it from its place in `SPAM_CONFIG["rules"]`,
+globally or for one mail domain (see
+[Configuration](#configuration-global-and-per-domain)). There is no such rule by
+default.
+
+| `sender_trust` | Matches |
+|----------------|---------|
+| `trusted`      | the mailbox has written to the authenticated sender |
+| `unknown`      | every other sender: one the mailbox never wrote to, an unauthenticated From, a message without a single From address |
+
+Keep known correspondents out of Junk:
+
+```jsonc
+{
+  "rspamd_url": "http://mpa:8010/_api",
+  "inbound_auth": "rspamd",
+  "rules": [{ "sender_trust": "trusted", "action": "inbox" }]
+}
+```
+
+`inbox` is a **floor against Junk, not a bypass**: rspamd still scans the
+message, since a correspondent's account can be compromised. Only a
+`quarantine` / `reject` over the spam score changes: instead of Junk, the
+message lands in the inbox with `postmark["spam"] = "likely"` and its "likely
+spam" banner. A `reject` of the antivirus (rspamd symbol `CLAM_VIRUS`, which
+forces the action whatever the score) still goes to Junk. `discard`, the
+deferrals and the flag actions apply as usual. `ham` would skip rspamd
+altogether, antivirus included. A strict allowlist junks every stranger instead:
+`{ "sender_trust": "unknown", "action": "spam" }`.
+
+Like any other rule, `inbox` ends the evaluation when it matches: put the rules
+that must also apply to known correspondents (e.g. a `drop`) before it.
+
+The From address is chosen by the sender, so only an authenticated one can be
+trusted: inbound authentication must be enabled for the domain and prove that
+the From domain sent the message, through a DMARC pass (modes `rspamd`, `arc`
+and `authentication-results`) or a DKIM signature of the From domain itself
+(modes `native` and `rspamd`). A verified verdict alone is not enough: outside
+`native` mode it accepts a DKIM signature of any domain when the From domain
+publishes no DMARC policy, so anyone could pose as such a correspondent. A
+`sender_trust` rule without `inbound_auth` therefore sees every sender as
+`unknown`, and logs a warning. The rule needs that verdict before rspamd runs,
+so it computes it on demand, once: the inbound authentication step reuses it. A
+message an earlier rule decided costs neither the authentication check nor the
+lookup.
+
+No `sender_trust` rule applies to widget submissions (unauthenticated by
+construction, exempt as for ARC rules), nor when trust cannot be decided: the
+lookup failed, or rspamd did not answer the authentication check (mode
+`rspamd`). A failure never holds the message by itself, and the next steps
+decide: an rspamd outage is then held for `RETRY` by the rspamd step.
+
+The lookup counts the messages the mailbox sent (not drafts) with the sender in
+To, Cc or Bcc, imported history included. Receiving mail from someone is not
+enough. The mailbox's auto-reply does not count either (`Message.is_auto_reply`):
+it answers whatever reached the inbox, undetected spam included. Auto-replies
+sent before that flag existed are not marked and still count. A sent message
+flagged as spam, or sitting in a conversation that still holds spam (an
+"unsubscribe" reply, an answer to a phishing mail), does not count, so reporting
+the conversation as spam withdraws the trust. The lookup sits behind
+`core.mda.sender_trust.backends.base.SenderTrustBackend`, so another source of
+trust can replace `LocalSenderTrustBackend`.
+
 ## What happens to a spam message
 
 Once `is_spam = True`:
@@ -446,7 +516,7 @@ and a `gpp_bad` icon for forged senders.
 | Banner            | Source signal | Produced by |
 |-------------------|---------------|-------------|
 | Forged / Unverified sender | `postmark["auth"]` = `fail` / `none` | Inbound-auth step (DKIM/DMARC) — for mode `rspamd`, from the symbol table above |
-| Suspected spam    | `postmark["spam"]` = `possible` / `likely` | rspamd **action** `add header` → possible, `rewrite subject` → likely |
+| Suspected spam    | `postmark["spam"]` = `possible` / `likely` | rspamd **action** `add header` → possible, `rewrite subject` → likely; `quarantine` / `reject` on a message an `inbox` rule matched (e.g. a [trusted sender](#trusted-senders)), except an antivirus `reject` → likely |
 | Processing failed | `postmark["processing"]` = `fail` | Deferral-window expiry force-delivery (any persistently failing step) |
 
 Note the two-tier design: rspamd's mid-confidence actions (`add header`,
@@ -480,6 +550,11 @@ spam of its thread, the thread leaves Junk.
 - **Per-mailbox** spam configuration (currently global → maildomain only).
 - **SPF** as a standalone user-visible verdict (today it only feeds rspamd
   scoring; the surfaced auth verdict is DKIM + DMARC).
+- **Sender trust from the contacts application**, as a remote
+  `SenderTrustBackend`. The local backend only withdraws trust while the
+  reported spam is still around: once the trashbin purges it, a reply that was
+  not itself flagged counts again. Lasting revocation needs a stored "blocked"
+  state.
 
 ## Implementation map
 
@@ -488,6 +563,7 @@ spam of its thread, the thread leaves Junk.
 | Pipeline assembly, rspamd action mapping, deferral constants | `core/mda/inbound_pipeline.py` |
 | rspamd `/checkv2` client, hardcoded header rules | `core/mda/spam.py` |
 | DKIM/DMARC verdict, rspamd symbol table, AR parsing | `core/mda/inbound_auth.py` |
+| Sender trust lookup (`sender_trust` rules) | `core/mda/sender_trust/` |
 | Task wrapper, internal/selfcheck short-circuit, force-delivery | `core/mda/inbound_tasks.py` |
 | Webhook dispatch, phases, `is_spam` override, result cache | `core/mda/dispatch_webhooks.py` |
 | `SPAM_CONFIG` resolution (`get_spam_config`) | `core/models.py` (`MailDomain`) |

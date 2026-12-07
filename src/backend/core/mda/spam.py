@@ -12,31 +12,37 @@ send), so it stays with each caller (see ``inbound_pipeline._make_rspamd_step``)
 
 import logging
 import re
-from typing import Any, Dict, Optional, Tuple
+from typing import Any, Callable, Dict, Optional, Tuple
 
 import requests
 from jmap_email import has_header
 from jmap_email.types import JmapEmail
 
+from core.mda.sender_trust.backends.base import SenderTrust
 from core.mda.utils import headers_blocks
 
 logger = logging.getLogger(__name__)
 
 
 # Rule ``action`` -> normalized verdict token. ``spam``/``reject`` route to
-# Junk; ``ham``/``no action`` force-deliver; ``drop`` discards the message
-# with no Message row (maps to ``Decision.DROP`` in the pipeline).
+# Junk; ``ham``/``no action`` force-deliver, skipping the later spam steps;
+# ``inbox`` keeps the message out of Junk but still lets rspamd scan it (its
+# Junk verdict becomes a "likely spam" banner, unless the antivirus raised it);
+# ``drop`` discards the message with no Message row (maps to ``Decision.DROP``
+# in the pipeline).
 _RULE_ACTION_ALIASES = {
     "spam": "spam",
     "reject": "spam",
     "ham": "ham",
     "no action": "ham",
+    "inbox": "inbox",
     "drop": "drop",
 }
 
 
 def _normalize_rule_action(action: Any) -> Optional[str]:
-    """Normalize a rule's ``action`` to ``"spam"`` / ``"ham"`` / ``"drop"``.
+    """Normalize a rule's ``action`` to ``"spam"`` / ``"ham"`` / ``"inbox"`` /
+    ``"drop"``.
 
     An empty/absent action defaults to ``"spam"``; an unrecognized action
     yields ``None`` so the caller skips the rule rather than guessing.
@@ -46,6 +52,14 @@ def _normalize_rule_action(action: Any) -> Optional[str]:
     if not isinstance(action, str):
         return None
     return _RULE_ACTION_ALIASES.get(action.strip().lower())
+
+
+def _rule_verdict(rule: Dict[str, Any], idx: int) -> Optional[str]:
+    """Normalized action of a matching rule, ``None`` (logged) if unknown."""
+    verdict = _normalize_rule_action(rule.get("action"))
+    if verdict is None:
+        logger.warning("Unknown action in spam rule #%d — skipping", idx)
+    return verdict
 
 
 def _arc_verdict_matches(
@@ -76,21 +90,54 @@ def _arc_verdict_matches(
     return trusted if cond == "trusted" else not trusted
 
 
+def _sender_trust_matches(
+    condition: Any,
+    resolve: Optional[Callable[[], Optional[SenderTrust]]],
+    idx: int,
+) -> bool:
+    """Whether a ``sender_trust`` rule condition holds.
+
+    ``resolve`` looks the trust up, and is only called once a rule with a
+    valid condition is reached, so a message an earlier rule decided costs no
+    authentication check nor lookup. A trust it could not decide (``None``:
+    the lookup failed, or the message is a widget submission) matches no
+    condition, like an ARC ``dnsfail``.
+    """
+    cond = str(condition).strip().lower()
+    if cond not in {level.value for level in SenderTrust}:
+        # The rule position only: ``spam_config`` carries credentials, so its
+        # values never reach the logs.
+        logger.warning(
+            "Unknown sender_trust condition in spam rule #%d — skipping", idx
+        )
+        return False
+    if resolve is None:
+        return False
+    trust = resolve()
+    return trust is not None and trust == cond
+
+
 def check_hardcoded_rules(
     parsed_email: JmapEmail,
     spam_config: Dict[str, Any],
     arc: Optional[Dict[str, Any]] = None,
+    sender_trust: Optional[Callable[[], Optional[SenderTrust]]] = None,
 ) -> Optional[str]:
     """Apply the per-domain ``rules`` list; return the first matching rule's
-    normalized action — ``"spam"`` (Junk), ``"ham"`` (deliver) or ``"drop"``
-    (discard) — or ``None`` if nothing matched.
+    normalized action — ``"spam"`` (Junk), ``"ham"`` (deliver), ``"inbox"``
+    (no Junk over the spam score, still scanned) or ``"drop"`` (discard) — or
+    ``None`` if nothing matched.
 
-    Rules are evaluated in list order (first match wins) and are of two kinds:
+    Rules are evaluated in list order (first match wins) and are of three
+    kinds:
       - ``header_match`` / ``header_match_regex``: matched only against headers
         from trusted relay blocks (see ``trusted_relays``).
       - ``arc_verdict``: matched against the pre-computed ``arc`` relay-trust
         result (``trusted`` / ``untrusted``). The caller must pass ``arc``; a
         rule referencing it when none was computed simply never matches.
+      - ``sender_trust``: matched against the recipient mailbox's trust in the
+        sender (``trusted`` / ``unknown``), looked up on demand through the
+        ``sender_trust`` callable. Without one, such a rule never matches.
     """
     rules = spam_config.get("rules", [])
     for idx, rule in enumerate(rules):
@@ -102,10 +149,17 @@ def check_hardcoded_rules(
         arc_condition = rule.get("arc_verdict")
         if arc_condition:
             if _arc_verdict_matches(arc_condition, arc, idx):
-                verdict = _normalize_rule_action(rule.get("action"))
+                verdict = _rule_verdict(rule, idx)
                 if verdict is not None:
                     return verdict
-                logger.warning("Unknown action in spam rule #%d — skipping", idx)
+            continue
+
+        trust_condition = rule.get("sender_trust")
+        if trust_condition:
+            if _sender_trust_matches(trust_condition, sender_trust, idx):
+                verdict = _rule_verdict(rule, idx)
+                if verdict is not None:
+                    return verdict
             continue
 
         header_match = rule.get("header_match") or rule.get("header_match_regex")
@@ -183,10 +237,9 @@ def check_hardcoded_rules(
                 logger.warning("Invalid regex in spam rule #%d — skipping", idx)
                 continue
         if is_match:
-            verdict = _normalize_rule_action(rule.get("action"))
+            verdict = _rule_verdict(rule, idx)
             if verdict is not None:
                 return verdict
-            logger.warning("Unknown action in spam rule #%d — skipping", idx)
     return None
 
 
