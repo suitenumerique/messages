@@ -704,6 +704,19 @@ class TestSendAutoreplyForMessage:
 
     @patch("core.mda.outbound_tasks.send_message_task", new_callable=MagicMock)
     @patch("core.mda.outbound.sign_message_dkim", return_value=None)
+    def test_flags_message_as_auto_reply(
+        self, mock_dkim, mock_send_task, mailbox, autoreply_template, inbound_message
+    ):
+        """Sender trust must tell the auto-reply from a message a person wrote."""
+        send_autoreply_for_message(autoreply_template, mailbox, inbound_message)
+
+        autoreply_msg = models.Message.objects.get(
+            parent=inbound_message, is_sender=True
+        )
+        assert autoreply_msg.is_auto_reply is True
+
+    @patch("core.mda.outbound_tasks.send_message_task", new_callable=MagicMock)
+    @patch("core.mda.outbound.sign_message_dkim", return_value=None)
     def test_sets_correct_sender(
         self, mock_dkim, mock_send_task, mailbox, autoreply_template, inbound_message
     ):

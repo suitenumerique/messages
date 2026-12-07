@@ -1254,6 +1254,7 @@ class MessageAdmin(admin.ModelAdmin):
     list_filter = (
         "is_sender",
         "is_draft",
+        "is_auto_reply",
         "is_trashed",
         "is_spam",
         "is_archived",

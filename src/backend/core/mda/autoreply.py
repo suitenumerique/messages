@@ -192,6 +192,7 @@ def _create_reply_record_from_template(
     inbound_message: models.Message,
     *,
     is_draft: bool,
+    is_auto_reply: bool = False,
     channel: Optional[models.Channel] = None,
 ):
     """Build the reply ``Message`` row + ``MessageRecipient`` and resolve
@@ -238,6 +239,7 @@ def _create_reply_record_from_template(
         is_sender=True,
         is_trashed=False,
         is_spam=False,
+        is_auto_reply=is_auto_reply,
         signature=validated_signature if is_draft else None,
         channel=channel,
     )
@@ -280,6 +282,7 @@ def send_autoreply_for_message(
             mailbox,
             inbound_message,
             is_draft=False,
+            is_auto_reply=True,
         )
 
         # Compose MIME, DKIM sign, and store as blob
