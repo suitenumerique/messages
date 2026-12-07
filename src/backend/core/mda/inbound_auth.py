@@ -253,6 +253,139 @@ def trusted_arc_sealers(spam_config: dict[str, Any]) -> set[str]:
     }
 
 
+def _rspamd_dkim_domains(rspamd_result: dict[str, Any] | None) -> set[str]:
+    """Return the domains that have a valid DKIM signature, per rspamd.
+
+    Rspamd lists them as the options of ``R_DKIM_ALLOW``, in the form
+    ``domain:s=selector``.
+    """
+    symbols = (rspamd_result or {}).get("symbols")
+    if not isinstance(symbols, dict):
+        return set()
+    symbol = symbols.get("R_DKIM_ALLOW")
+    options = symbol.get("options") if isinstance(symbol, dict) else None
+    if not isinstance(options, list):
+        return set()
+    return {
+        normalize_domain(str(option).split(":", 1)[0].rstrip(".")) for option in options
+    }
+
+
+# Options of DMARC_NA when rspamd does not look up the DMARC policy.
+_RSPAMD_DMARC_SKIPPED = {
+    "Duplicate From header",
+    "No domain in From header",
+    "No From header",
+}
+
+
+def _rspamd_dmarc_skipped(rspamd_result: dict[str, Any] | None) -> bool:
+    """Tell if rspamd gives ``DMARC_NA`` without a DMARC check.
+
+    ``DMARC_NA`` tells that the domain has no DMARC record. Rspamd also gives
+    it when it cannot read the From domain. Then it does not look up the
+    policy. The options of the symbol tell the reason.
+    """
+    symbols = (rspamd_result or {}).get("symbols")
+    if not isinstance(symbols, dict):
+        return False
+    symbol = symbols.get("DMARC_NA")
+    options = symbol.get("options") if isinstance(symbol, dict) else None
+    if not isinstance(options, list):
+        return False
+    return bool(_RSPAMD_DMARC_SKIPPED.intersection(options))
+
+
+def _rspamd_dmarc_fails_without_policy(rspamd_result: dict[str, Any] | None) -> bool:
+    """Tell if DMARC fails on a domain that asks for no action (p=none).
+
+    Rspamd gives ``DMARC_POLICY_SOFTFAIL`` for this case. It also gives it
+    when a failed p=quarantine policy is sampled out by ``pct``. The options of
+    the symbol give the policy of the domain, and "sampled_out" for the second
+    case.
+    """
+    symbols = (rspamd_result or {}).get("symbols")
+    if not isinstance(symbols, dict):
+        return False
+    symbol = symbols.get("DMARC_POLICY_SOFTFAIL")
+    options = symbol.get("options") if isinstance(symbol, dict) else None
+    if not isinstance(options, list):
+        return False
+    return "none" in options and "sampled_out" not in options
+
+
+def from_is_authenticated(
+    parsed_email: JmapEmail,
+    spam_config: dict[str, Any],
+    verdict: str | None,
+    rspamd_result: dict[str, Any] | None = None,
+    arc: dict[str, Any] | None = None,
+) -> bool:
+    """Tell if the checks prove that the From domain sent the message.
+
+    ``verdict`` is the result of ``check_inbound_authentication`` for the same
+    message. A verified verdict is not sufficient proof. Outside native mode,
+    it accepts a valid DKIM signature from any domain when the From domain
+    publishes no DMARC policy. This function also requires alignment: DMARC
+    passes, or the From domain itself signed the message.
+
+    Returns False when inbound authentication is disabled or the mode is
+    unknown.
+    """
+    if verdict is not None:
+        return False
+    mode = get_inbound_auth_mode(spam_config)
+    if mode == "native":
+        # Native mode gives a verified verdict only to an aligned signature.
+        return True
+    if _dmarc_outcome(parsed_email, spam_config, rspamd_result, arc) == _PASS:
+        return True
+    if mode == "rspamd":
+        from_domain = _from_header_domain(parsed_email)
+        return bool(from_domain) and from_domain in _rspamd_dkim_domains(rspamd_result)
+    return False
+
+
+def dmarc_checked(
+    parsed_email: JmapEmail,
+    spam_config: dict[str, Any],
+    rspamd_result: dict[str, Any] | None = None,
+    arc: dict[str, Any] | None = None,
+) -> bool:
+    """Tell if the checks have a DMARC result for the message.
+
+    The "none" verdict does not tell if DMARC ran. Without a DMARC result, a
+    forged message from a domain that enforces DMARC also gets "none". The
+    native mode does not check DMARC.
+    """
+    return _dmarc_outcome(parsed_email, spam_config, rspamd_result, arc) is not None
+
+
+def _dmarc_outcome(
+    parsed_email: JmapEmail,
+    spam_config: dict[str, Any],
+    rspamd_result: dict[str, Any] | None,
+    arc: dict[str, Any] | None,
+) -> str | None:
+    """Return the DMARC result of the message, or None when there is none."""
+    mode = get_inbound_auth_mode(spam_config)
+    if mode == "rspamd":
+        outcome = _rspamd_outcome("dmarc", rspamd_result)
+        if outcome == _NONE and _rspamd_dmarc_skipped(rspamd_result):
+            return None
+        if outcome is None and _rspamd_dmarc_fails_without_policy(rspamd_result):
+            return _NONE
+        return outcome
+    if mode == "arc":
+        ar_values = [arc["aar"]] if arc and arc["trusted"] and arc["aar"] else []
+        return _ar_outcome("dmarc", ar_values)
+    if mode == "authentication-results":
+        trusted_relays = int(spam_config.get("trusted_relays", 0))
+        ar_values = _authentication_results_values(parsed_email, trusted_relays)
+        return _ar_outcome("dmarc", ar_values)
+    return None
+
+
 def check_inbound_authentication(
     raw_data: bytes,
     parsed_email: JmapEmail,

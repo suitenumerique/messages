@@ -592,6 +592,18 @@ class Base(Configuration):
     CALDAV_DEFAULT_WEB_URL = values.Value(
         None, environ_name="CALDAV_DEFAULT_WEB_URL", environ_prefix=None
     )
+    CALDAV_ITIP_REPLY_ENABLED = values.BooleanValue(
+        False, environ_name="CALDAV_ITIP_REPLY_ENABLED", environ_prefix=None
+    )
+    # Also apply a REPLY when its From address is not proven. The postmark
+    # flags it as unverified. A REPLY that fails DMARC never applies. The
+    # REPLY needs a DMARC result from the inbound_auth mode rspamd, arc or
+    # authentication-results. The native mode does not check DMARC.
+    CALDAV_ITIP_REPLY_APPLY_UNVERIFIED = values.BooleanValue(
+        True,
+        environ_name="CALDAV_ITIP_REPLY_APPLY_UNVERIFIED",
+        environ_prefix=None,
+    )
 
     # Spam filtering settings
 
