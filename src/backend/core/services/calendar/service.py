@@ -827,11 +827,24 @@ class CalDAVService:  # pylint: disable=too-many-instance-attributes
 
         cal = rebuild_for_storage(cal)
 
-        self._put_event(
-            calendar["id"],
-            cal.to_ical().decode("utf-8"),
-        )
+        self._write_answer(calendar["id"], cal)
         return True
+
+    def _write_answer(self, calendar_url, cal):
+        """Write an answered event over its copy in the calendar.
+
+        The CalDAV server can put an invitation into the calendar of the
+        attendee, under a name that it chooses. A write to ``<uid>.ics``
+        then makes a second copy of the event. Without a copy, the event
+        goes to ``<uid>.ics``.
+        """
+        ics_data = cal.to_ical().decode("utf-8")
+        uid = next((str(c.get("UID") or "") for c in cal.walk("VEVENT")), "")
+        if uid:
+            for resource_url, etag, _ in self._find_by_uid(calendar_url, uid):
+                self._put_resource(resource_url, ics_data, etag)
+                return
+        self._put_event(calendar_url, ics_data)
 
     def apply_reply(
         self, ics_data, attendee_email, organizer_email=None, received_at=None

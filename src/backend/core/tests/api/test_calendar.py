@@ -1105,6 +1105,52 @@ class TestCalendarAddEventView:
         organizer = vevent.get("ORGANIZER")
         assert organizer.params.get("SCHEDULE-AGENT") != "CLIENT"
 
+    def test_rsvp_overwrites_delivered_copy(
+        self,
+        api_client,
+        mailbox,
+        caldav_channel,
+        user_with_mailbox,
+        radicale_with_calendar,
+    ):
+        """The server delivered the invitation under a name that it chose.
+        The answer replaces this copy and makes no second copy."""
+        calendar_url, put_event = radicale_with_calendar
+        auth = (RADICALE_USER, RADICALE_PASSWORD)
+        uid = "delivered@example.com"
+        ics = (
+            "BEGIN:VCALENDAR\r\n"
+            "VERSION:2.0\r\n"
+            "PRODID:-//Test//EN\r\n"
+            "BEGIN:VEVENT\r\n"
+            f"UID:{uid}\r\n"
+            "DTSTAMP:20260101T000000Z\r\n"
+            "DTSTART:20260601T100000Z\r\n"
+            "DTEND:20260601T110000Z\r\n"
+            "SUMMARY:Delivered\r\n"
+            "ORGANIZER:mailto:org@example.com\r\n"
+            f"ATTENDEE;PARTSTAT=NEEDS-ACTION;RSVP=TRUE:mailto:{mailbox}\r\n"
+            "END:VEVENT\r\nEND:VCALENDAR\r\n"
+        )
+        put_event("sabredav-delivered", ics)
+        api_client.force_authenticate(user=user_with_mailbox)
+
+        resp = api_client.post(
+            f"/api/v1.0/mailboxes/{mailbox.id}/calendar/rsvp/",
+            {"ics_data": ics, "response": "ACCEPTED"},
+        )
+        assert resp.status_code == 200, resp.content
+
+        delivered = requests.get(
+            calendar_url.rstrip("/") + "/sabredav-delivered.ics", auth=auth, timeout=5
+        )
+        assert delivered.status_code == 200, delivered.text
+        assert "PARTSTAT=ACCEPTED" in delivered.text.replace("\r\n ", "")
+        by_uid = requests.get(
+            calendar_url.rstrip("/") + f"/{uid}.ics", auth=auth, timeout=5
+        )
+        assert by_uid.status_code == 404
+
     @pytest.mark.parametrize("method", ["REPLY", "COUNTER"])
     def test_add_event_refuses_an_attendee_answer(
         self,
@@ -2526,6 +2572,7 @@ class TestRespondToEventOwnerTargeting:
             captured["ics"] = ics_data
 
         service._put_event = _fake_put  # type: ignore[method-assign]
+        service._find_by_uid = lambda *_a: iter(())  # type: ignore[method-assign]
         return service, captured
 
     def test_uses_calendar_owner_when_on_attendee_list(self):
