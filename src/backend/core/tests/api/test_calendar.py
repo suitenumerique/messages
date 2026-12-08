@@ -936,6 +936,312 @@ class TestCalendarRsvpView:
         delay.assert_not_called()
 
 
+@pytest.mark.django_db()
+class TestCalendarRsvpIntoCopy:
+    """The server delivered the invitation under a name that it chose.
+
+    The answer goes into this copy and makes no second copy.
+    """
+
+    UID = "delivered@example.com"
+    ALARM = (
+        "BEGIN:VALARM\r\nACTION:DISPLAY\r\nDESCRIPTION:Reminder\r\n"
+        "TRIGGER:-PT15M\r\nEND:VALARM\r\n"
+    )
+    SERIES = "RRULE:FREQ=DAILY;COUNT=5"
+
+    @classmethod
+    def _vevent(cls, attendee, start, *extra, zone=False):
+        """``zone`` puts DTSTART in the timezone Test/Zone."""
+        lines = [
+            f"UID:{cls.UID}",
+            "DTSTAMP:20260101T000000Z",
+            f"DTSTART;TZID=Test/Zone:{start}" if zone else f"DTSTART:{start}",
+            "DURATION:PT1H",
+            "SUMMARY:Delivered",
+            "ORGANIZER:mailto:org@example.com",
+            f"ATTENDEE;PARTSTAT=NEEDS-ACTION;RSVP=TRUE:mailto:{attendee}",
+            *extra,
+        ]
+        return "BEGIN:VEVENT\r\n" + "".join(f"{line}\r\n" for line in lines)
+
+    @staticmethod
+    def _ics(*vevents, offset=None):
+        """Return a VCALENDAR. ``offset`` adds the VTIMEZONE Test/Zone."""
+        zone = ""
+        if offset:
+            zone = (
+                "BEGIN:VTIMEZONE\r\nTZID:Test/Zone\r\nBEGIN:STANDARD\r\n"
+                "DTSTART:19700101T000000\r\n"
+                f"TZOFFSETFROM:{offset}\r\nTZOFFSETTO:{offset}\r\n"
+                "END:STANDARD\r\nEND:VTIMEZONE\r\n"
+            )
+        body = "".join(v + "END:VEVENT\r\n" for v in vevents)
+        return (
+            "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//Test//EN\r\n"
+            f"{zone}{body}END:VCALENDAR\r\n"
+        )
+
+    @staticmethod
+    def _get(calendar_url, name):
+        url = f"{calendar_url.rstrip('/')}/{name}.ics"
+        return requests.get(url, auth=(RADICALE_USER, RADICALE_PASSWORD), timeout=5)
+
+    def _answer(self, api_client, mailbox, user, ics, response="ACCEPTED"):
+        api_client.force_authenticate(user=user)
+        resp = api_client.post(
+            f"/api/v1.0/mailboxes/{mailbox.id}/calendar/rsvp/",
+            {"ics_data": ics, "response": response},
+        )
+        assert resp.status_code == 200, resp.content
+
+    @staticmethod
+    def _refused(caldav_channel, mailbox, ics, match):
+        with pytest.raises(CalDAVError, match=match):
+            CalDAVService.from_channel(caldav_channel).respond_to_event(
+                ics_data=ics, response="ACCEPTED", attendee_email=str(mailbox)
+            )
+
+    def _copy(self, calendar_url):
+        """Return the VEVENTs of the copy by RECURRENCE-ID, None for the master.
+
+        Checks that there is no second copy.
+        """
+        assert self._get(calendar_url, self.UID).status_code == 404
+        delivered = self._get(calendar_url, "sabredav-delivered")
+        assert delivered.status_code == 200, delivered.text
+        return {
+            (e["RECURRENCE-ID"].to_ical() if "RECURRENCE-ID" in e else None): e
+            for e in ICalendar.from_ical(delivered.text).walk("VEVENT")
+        }
+
+    def test_answer_goes_into_the_copy(
+        self,
+        api_client,
+        mailbox,
+        caldav_channel,
+        user_with_mailbox,
+        radicale_with_calendar,
+    ):
+        calendar_url, put_event = radicale_with_calendar
+        vevent = self._vevent(mailbox, "20260601T100000Z")
+        put_event("sabredav-delivered", self._ics(vevent + self.ALARM))
+
+        self._answer(api_client, mailbox, user_with_mailbox, self._ics(vevent))
+
+        event = self._copy(calendar_url)[None]
+        assert event["ATTENDEE"].params["PARTSTAT"] == "ACCEPTED"
+        assert "RSVP" not in event["ATTENDEE"].params
+        assert [a["TRIGGER"].to_ical() for a in event.walk("VALARM")] == [b"-PT15M"]
+
+    def test_answer_does_not_write_over_another_event(
+        self, mailbox, caldav_channel, radicale_with_calendar
+    ):
+        """``<uid>.ics`` holds an event with another UID, and the calendar
+        has no copy."""
+        calendar_url, put_event = radicale_with_calendar
+        vevent = self._vevent(mailbox, "20260601T100000Z")
+        other = self._ics(vevent).replace(f"UID:{self.UID}", "UID:other@example.com")
+        put_event(self.UID, other)
+        before = self._get(calendar_url, self.UID).text
+
+        self._refused(caldav_channel, mailbox, self._ics(vevent), "another event")
+
+        assert self._get(calendar_url, self.UID).text == before
+
+    def test_update_applies_and_keeps_the_alarm(
+        self,
+        api_client,
+        mailbox,
+        caldav_channel,
+        user_with_mailbox,
+        radicale_with_calendar,
+    ):
+        """The organizer moved the event. The copy has the old version."""
+        calendar_url, put_event = radicale_with_calendar
+        old = self._vevent(mailbox, "20260601T100000Z", "SEQUENCE:0")
+        put_event("sabredav-delivered", self._ics(old + self.ALARM))
+        update = self._vevent(mailbox, "20260601T140000Z", "SEQUENCE:1")
+
+        self._answer(api_client, mailbox, user_with_mailbox, self._ics(update))
+
+        event = self._copy(calendar_url)[None]
+        assert event["DTSTART"].to_ical() == b"20260601T140000Z"
+        assert event["ATTENDEE"].params["PARTSTAT"] == "ACCEPTED"
+        assert [a["TRIGGER"].to_ical() for a in event.walk("VALARM")] == [b"-PT15M"]
+
+    def test_update_takes_the_timezone_of_the_email(
+        self,
+        api_client,
+        mailbox,
+        caldav_channel,
+        user_with_mailbox,
+        radicale_with_calendar,
+    ):
+        """The update has other rules for the same TZID. The time of the
+        update is the time in its own rules."""
+        calendar_url, put_event = radicale_with_calendar
+        start = "20260601T100000"
+        old = self._vevent(mailbox, start, "SEQUENCE:0", zone=True)
+        put_event("sabredav-delivered", self._ics(old, offset="+0100"))
+        update = self._vevent(mailbox, start, "SEQUENCE:1", zone=True)
+
+        self._answer(
+            api_client, mailbox, user_with_mailbox, self._ics(update, offset="+0200")
+        )
+
+        stored = self._get(calendar_url, "sabredav-delivered").text
+        assert "TZOFFSETTO:+0200" in stored
+        assert "TZOFFSETTO:+0100" not in stored
+        assert "ACCEPTED" in stored
+
+    def test_old_invitation_does_not_add_back_a_removed_attendee(
+        self, mailbox, caldav_channel, radicale_with_calendar
+    ):
+        calendar_url, put_event = radicale_with_calendar
+        current = self._vevent("other@example.com", "20260601T100000Z", "SEQUENCE:1")
+        put_event("sabredav-delivered", self._ics(current))
+        before = self._get(calendar_url, "sabredav-delivered").text
+        old = self._vevent(mailbox, "20260601T100000Z", "SEQUENCE:0")
+
+        self._refused(caldav_channel, mailbox, self._ics(old), "does not invite")
+
+        assert self._get(calendar_url, "sabredav-delivered").text == before
+
+    def test_answer_to_a_moved_date(
+        self,
+        api_client,
+        mailbox,
+        caldav_channel,
+        user_with_mailbox,
+        radicale_with_calendar,
+    ):
+        calendar_url, put_event = radicale_with_calendar
+        series = self._vevent(mailbox, "20260601T100000Z", self.SERIES)
+        moved = self._vevent(
+            mailbox, "20260603T150000Z", "RECURRENCE-ID:20260603T100000Z"
+        )
+        put_event("sabredav-delivered", self._ics(series, moved))
+
+        self._answer(
+            api_client, mailbox, user_with_mailbox, self._ics(moved), "DECLINED"
+        )
+
+        copy = self._copy(calendar_url)
+        assert copy[None]["ATTENDEE"].params["PARTSTAT"] == "NEEDS-ACTION"
+        moved_date = copy[b"20260603T100000Z"]
+        assert moved_date["ATTENDEE"].params["PARTSTAT"] == "DECLINED"
+
+    def test_date_without_its_exception_is_refused(
+        self, mailbox, caldav_channel, radicale_with_calendar
+    ):
+        """The copy has the series. Messages does not make the exception."""
+        calendar_url, put_event = radicale_with_calendar
+        series = self._vevent(mailbox, "20260601T100000Z", self.SERIES)
+        put_event("sabredav-delivered", self._ics(series))
+        before = self._get(calendar_url, "sabredav-delivered").text
+        one_date = self._vevent(
+            mailbox, "20260603T100000Z", "RECURRENCE-ID:20260603T100000Z"
+        )
+
+        self._refused(caldav_channel, mailbox, self._ics(one_date), "not this date")
+
+        assert self._get(calendar_url, "sabredav-delivered").text == before
+
+    def test_date_with_another_timezone_is_refused(
+        self, mailbox, caldav_channel, radicale_with_calendar
+    ):
+        """The email answers 11:00 in Test/Zone at +0200, so 09:00Z. The copy
+        has the exception of 10:00Z. icalendar keeps the first rules that it
+        reads for a TZID, so an earlier +0100 can read the email as 10:00Z.
+        The TZID is new, so no other test gave it rules first."""
+        calendar_url, put_event = radicale_with_calendar
+        tzid = f"Test/Zone-{uuid.uuid4().hex}"
+
+        def with_tzid(ics):
+            return ics.replace("Test/Zone", tzid)
+
+        ICalendar.from_ical(with_tzid(self._ics(offset="+0100"))).walk("VTIMEZONE")
+        series = self._vevent(mailbox, "20260601T100000Z", self.SERIES)
+        moved = self._vevent(
+            mailbox, "20260603T150000Z", "RECURRENCE-ID:20260603T100000Z"
+        )
+        put_event("sabredav-delivered", self._ics(series, moved))
+        before = self._get(calendar_url, "sabredav-delivered").text
+        other = self._vevent(
+            mailbox,
+            "20260603T160000",
+            "RECURRENCE-ID;TZID=Test/Zone:20260603T110000",
+            zone=True,
+        )
+
+        self._refused(
+            caldav_channel,
+            mailbox,
+            with_tzid(self._ics(other, offset="+0200")),
+            "not this date",
+        )
+
+        assert self._get(calendar_url, "sabredav-delivered").text == before
+
+    def test_copy_without_etag_is_not_written(self, mailbox):
+        """The lookup and a new read give no ETag, so If-Match is not
+        possible."""
+        vevent = self._vevent(mailbox, "20260601T100000Z")
+        service = CalDAVService(url="https://caldav.example.com/")
+        service.list_calendars = lambda **_kw: [  # type: ignore[method-assign]
+            {"id": "https://caldav.example.com/cal/", "owner_email": None}
+        ]
+        url = "https://caldav.example.com/cal/copy.ics"
+        service._find_by_uid = lambda *_a: iter(  # type: ignore[method-assign]
+            [(url, "", self._ics(vevent))]
+        )
+        service._get_resource = lambda _url: (self._ics(vevent), None)  # type: ignore[method-assign]
+        writes = []
+        service._put_resource = lambda *a: writes.append(a)  # type: ignore[method-assign]
+
+        with pytest.raises(CalDAVError, match="no version"):
+            service.respond_to_event(
+                ics_data=self._ics(vevent),
+                response="ACCEPTED",
+                attendee_email=str(mailbox),
+            )
+
+        assert not writes
+
+    def test_series_answer_changes_the_master_and_clears_client_scheduling(
+        self,
+        api_client,
+        mailbox,
+        caldav_channel,
+        user_with_mailbox,
+        radicale_with_calendar,
+    ):
+        """The invitation has the series and a moved date, as the copy. The
+        answer goes to the master only. "Add to calendar" set
+        SCHEDULE-AGENT=CLIENT on each ORGANIZER, and the answer removes it
+        from all of them. This test checks the parameters only: Radicale
+        sends no REPLY."""
+        calendar_url, put_event = radicale_with_calendar
+        series = self._vevent(mailbox, "20260601T100000Z", self.SERIES)
+        moved = self._vevent(
+            mailbox, "20260603T150000Z", "RECURRENCE-ID:20260603T100000Z"
+        )
+        added = self._ics(series, moved).replace(
+            "ORGANIZER:", "ORGANIZER;SCHEDULE-AGENT=CLIENT:"
+        )
+        put_event("sabredav-delivered", added)
+
+        self._answer(api_client, mailbox, user_with_mailbox, self._ics(series, moved))
+
+        copy = self._copy(calendar_url)
+        assert set(copy) == {None, b"20260603T100000Z"}
+        assert copy[None]["ATTENDEE"].params["PARTSTAT"] == "ACCEPTED"
+        moved_date = copy[b"20260603T100000Z"]
+        assert moved_date["ATTENDEE"].params["PARTSTAT"] == "NEEDS-ACTION"
+        assert all("SCHEDULE-AGENT" not in e["ORGANIZER"].params for e in copy.values())
+
+
 # ---------------------------------------------------------------------------
 # Add event
 # ---------------------------------------------------------------------------
@@ -1104,52 +1410,6 @@ class TestCalendarAddEventView:
         # dispatch the REPLY iTIP to the organizer).
         organizer = vevent.get("ORGANIZER")
         assert organizer.params.get("SCHEDULE-AGENT") != "CLIENT"
-
-    def test_rsvp_overwrites_delivered_copy(
-        self,
-        api_client,
-        mailbox,
-        caldav_channel,
-        user_with_mailbox,
-        radicale_with_calendar,
-    ):
-        """The server delivered the invitation under a name that it chose.
-        The answer replaces this copy and makes no second copy."""
-        calendar_url, put_event = radicale_with_calendar
-        auth = (RADICALE_USER, RADICALE_PASSWORD)
-        uid = "delivered@example.com"
-        ics = (
-            "BEGIN:VCALENDAR\r\n"
-            "VERSION:2.0\r\n"
-            "PRODID:-//Test//EN\r\n"
-            "BEGIN:VEVENT\r\n"
-            f"UID:{uid}\r\n"
-            "DTSTAMP:20260101T000000Z\r\n"
-            "DTSTART:20260601T100000Z\r\n"
-            "DTEND:20260601T110000Z\r\n"
-            "SUMMARY:Delivered\r\n"
-            "ORGANIZER:mailto:org@example.com\r\n"
-            f"ATTENDEE;PARTSTAT=NEEDS-ACTION;RSVP=TRUE:mailto:{mailbox}\r\n"
-            "END:VEVENT\r\nEND:VCALENDAR\r\n"
-        )
-        put_event("sabredav-delivered", ics)
-        api_client.force_authenticate(user=user_with_mailbox)
-
-        resp = api_client.post(
-            f"/api/v1.0/mailboxes/{mailbox.id}/calendar/rsvp/",
-            {"ics_data": ics, "response": "ACCEPTED"},
-        )
-        assert resp.status_code == 200, resp.content
-
-        delivered = requests.get(
-            calendar_url.rstrip("/") + "/sabredav-delivered.ics", auth=auth, timeout=5
-        )
-        assert delivered.status_code == 200, delivered.text
-        assert "PARTSTAT=ACCEPTED" in delivered.text.replace("\r\n ", "")
-        by_uid = requests.get(
-            calendar_url.rstrip("/") + f"/{uid}.ics", auth=auth, timeout=5
-        )
-        assert by_uid.status_code == 404
 
     @pytest.mark.parametrize("method", ["REPLY", "COUNTER"])
     def test_add_event_refuses_an_attendee_answer(
@@ -2571,7 +2831,9 @@ class TestRespondToEventOwnerTargeting:
             captured["url"] = url
             captured["ics"] = ics_data
 
-        service._put_event = _fake_put  # type: ignore[method-assign]
+        service._create_event = (  # type: ignore[method-assign]
+            lambda url, _uid, ics_data: _fake_put(url, ics_data)
+        )
         service._find_by_uid = lambda *_a: iter(())  # type: ignore[method-assign]
         return service, captured
 
