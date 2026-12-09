@@ -27,6 +27,9 @@ and this project adheres to
 - Apply the calendar replies (iTIP `REPLY`) received by email to the
   organizer's event on the CalDAV server, when `CALDAV_ITIP_REPLY_ENABLED`
   is set (off by default)
+- Add the optional `MOBILE_OTA_SIGNING_PUBLIC_KEY_B64` and `MOBILE_AUTH_SCHEME`
+  build arguments to the frontend Docker build, for a `dist/` that can be
+  published as a mobile OTA bundle
 
 ### Changed
 

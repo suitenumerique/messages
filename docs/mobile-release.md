@@ -264,6 +264,10 @@ Operational rules:
   nowhere.
 - The backend of the same environment points devices at the channel:
   `MOBILE_OTA_MANIFEST_URL=<MOBILE_OTA_PUBLIC_BASE_URL>/channels/<channel>/manifest.json`.
+- A Docker build does not run this hook. For its `dist/` to be OTA-compatible,
+  pass four build arguments to the `frontend-build` stage of
+  `src/frontend/Dockerfile`: `API_ORIGIN` (absolute URL), `SOURCE_VERSION`,
+  `MOBILE_OTA_SIGNING_PUBLIC_KEY_B64` and `MOBILE_AUTH_SCHEME`.
 
 ## Publishing to Google Play
 

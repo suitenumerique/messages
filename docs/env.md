@@ -419,6 +419,8 @@ The frontend is configured at runtime through the backend `/api/v1.0/config/` en
 |----------|---------|-------------|----------|
 | `NEXT_PUBLIC_API_ORIGIN` | `http://localhost:8901` | Frontend API origin | Dev |
 
+> **Note**: the Docker build (`frontend-build` stage of `src/frontend/Dockerfile`) takes `API_ORIGIN` as a build argument and sets `NEXT_PUBLIC_API_ORIGIN` from it. For a `dist/` that is OTA-compatible, the Docker build must pass `API_ORIGIN` (absolute URL), `SOURCE_VERSION`, `MOBILE_OTA_SIGNING_PUBLIC_KEY_B64` and `MOBILE_AUTH_SCHEME`. See [mobile-release.md](./mobile-release.md#publishing-from-scalingo-deploys).
+
 The following build-time variables are **deprecated**: they only act as fallbacks when the backend does not provide the corresponding setting, and will be removed in a future release.
 
 | Deprecated variable | Replaced by (backend setting) |

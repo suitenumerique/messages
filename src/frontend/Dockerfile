@@ -50,6 +50,14 @@ ENV NEXT_PUBLIC_API_ORIGIN=${API_ORIGIN}
 ARG SOURCE_VERSION
 ENV SOURCE_VERSION=${SOURCE_VERSION}
 
+# Public values that vite inlines in the bundle (envPrefix in vite.config.ts).
+# A dist published as a mobile OTA bundle needs the two values — see
+# deploy/paas/scalingo_stage_ota. If omitted, the build does not change.
+ARG MOBILE_OTA_SIGNING_PUBLIC_KEY_B64
+ENV MOBILE_OTA_SIGNING_PUBLIC_KEY_B64=${MOBILE_OTA_SIGNING_PUBLIC_KEY_B64}
+ARG MOBILE_AUTH_SCHEME
+ENV MOBILE_AUTH_SCHEME=${MOBILE_AUTH_SCHEME}
+
 RUN npm run build
 
 # Normalize output path to /app (matches the runtime-prod layout)
