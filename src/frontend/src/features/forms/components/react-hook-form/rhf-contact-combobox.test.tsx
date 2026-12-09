@@ -187,7 +187,7 @@ describe("RhfContactComboBox", () => {
         expect(listRequests()).toEqual([]);
     });
 
-    it("searches every word in the name or the address, case and accents aside, as the server", async () => {
+    it("searches every word in the name or the address, case and accents aside, the ones starting with it first", async () => {
         const LEGER = "leger@example.org";
         const { input } = await renderField([
             contact(BOB, { name: "Bob Léger" }),
@@ -196,7 +196,7 @@ describe("RhfContactComboBox", () => {
         ]);
 
         await typeInto(input, "LÉGER");
-        expect(suggestedEmails()).toEqual([expect.stringContaining(BOB), expect.stringContaining(LEGER)]);
+        expect(suggestedEmails()).toEqual([expect.stringContaining(LEGER), expect.stringContaining(BOB)]);
         await typeInto(input, "leger  bob");
         expect(suggestedEmails()).toEqual([expect.stringContaining(BOB)]);
     });

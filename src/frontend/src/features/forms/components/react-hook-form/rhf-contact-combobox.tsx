@@ -109,20 +109,19 @@ export const RhfContactComboBox = ({ warning = false, mailbox, ...props }: RhfCo
         },
     });
     // The whole list is fetched once and searched here, for suggestions that
-    // come up as the user types. Searched as the server does: every word, in
-    // the name or the address, case and accents aside.
+    // come up as the user types: normalized once, not on each keystroke.
+    const searchableContacts = useMemo(
+        () => (contactsQuery.data?.data ?? []).map(
+            (contact) => StringHelper.toSearchable(contact, contact.name, contact.email)
+        ),
+        [contactsQuery.data?.data]
+    );
+    // Matched as the server does: every word, in the name or the address,
+    // case and accents aside. Only the first suggestions are offered, so the
+    // ones starting with what is typed come first.
     const contacts = useMemo(
-        () => {
-            const contacts = contactsQuery.data?.data || [];
-            const words = StringHelper.normalizeForSearch(searchQuery).split(/\s+/).filter(Boolean);
-            if (words.length === 0) return contacts;
-            return contacts.filter((contact) => {
-                const name = StringHelper.normalizeForSearch(contact.name ?? "");
-                const email = StringHelper.normalizeForSearch(contact.email);
-                return words.every((word) => name.includes(word) || email.includes(word));
-            });
-        },
-        [contactsQuery.data?.data, searchQuery]
+        () => StringHelper.search(searchableContacts, searchQuery),
+        [searchableContacts, searchQuery]
     );
 
     const contactsOptions = useMemo(
