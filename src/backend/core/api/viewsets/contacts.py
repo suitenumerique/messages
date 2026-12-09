@@ -1,6 +1,6 @@
 """API ViewSet for Contact model."""
 
-from django.db.models import Exists, OuterRef, Q
+from django.db.models import Q
 
 from drf_spectacular.utils import OpenApiParameter, OpenApiTypes, extend_schema
 from rest_framework import mixins, status, viewsets
@@ -62,9 +62,7 @@ class ContactViewSet(
         user_mailbox_ids = self.request.user.mailbox_accesses.values_list(
             "mailbox_id", flat=True
         )
-        return models.Contact.objects.filter(
-            mailbox_id__in=user_mailbox_ids
-        ).select_related("mailbox", "mailbox__domain")
+        return models.Contact.objects.filter(mailbox_id__in=user_mailbox_ids)
 
     @extend_schema(
         tags=["contacts"],
@@ -98,32 +96,13 @@ class ContactViewSet(
         - mailbox_id: Optional UUID to filter contacts by mailbox
         - q: Optional search query for name or email (case insensitive)
         """
-        # base queryset will be used to store contacts of the selected mailbox.
-        # A contact is created for every address a received message carries
-        # (spam, newsletters, people in copy), so only the ones the mailbox
-        # wrote to are worth suggesting. The hidden ones are listed too, an
-        # address of the domain the mailbox never wrote to included.
-        queryset = self.get_queryset().filter(
-            Exists(
-                models.MessageRecipient.objects.filter(
-                    contact=OuterRef("pk"),
-                    message__is_sender=True,
-                    message__is_draft=False,
-                )
-            )
-            | Q(is_suggested=False),
-        )
+        contacts = self.get_queryset()
 
         # extended_queryset will be used to store contacts from the same domain
         # as the selected mailbox
         extended_queryset = models.Contact.objects.none()
-        selected_mailbox_id = None
-
-        # filter by search query on name and email (multi-word)
+        selected_mailbox = None
         search_query = request.query_params.get("q", "")
-        queryset = (
-            self.filter_by_search(queryset, search_query) if search_query else queryset
-        )
 
         # Filter by mailbox if specified
         if mailbox_id := request.query_params.get("mailbox_id"):
@@ -131,7 +110,7 @@ class ContactViewSet(
             try:
                 mailbox_access = (
                     self.request.user.mailbox_accesses.filter(mailbox_id=mailbox_id)
-                    .select_related("mailbox", "mailbox__domain")
+                    .select_related("mailbox")
                     .get()
                 )
             except models.MailboxAccess.DoesNotExist:
@@ -141,8 +120,8 @@ class ContactViewSet(
                 )
 
             # get all contacts of the selected mailbox
-            queryset = queryset.filter(mailbox=mailbox_access.mailbox)
-            selected_mailbox_id = mailbox_access.mailbox_id
+            selected_mailbox = mailbox_access.mailbox
+            contacts = contacts.filter(mailbox=selected_mailbox)
 
             # Every contact listed is hidden or shown for the selected mailbox,
             # one of its domain through a contact of the mailbox's own.
@@ -151,14 +130,38 @@ class ContactViewSet(
                 if mailbox_access.role in enums.MAILBOX_ROLES_CAN_EDIT
                 else set()
             )
+        else:
+            editable_mailbox_ids = set(
+                self.request.user.mailbox_accesses.filter(
+                    role__in=enums.MAILBOX_ROLES_CAN_EDIT
+                ).values_list("mailbox_id", flat=True)
+            )
 
+        # A contact is created for every address a received message carries
+        # (spam, newsletters, people in copy), so only the ones the mailbox
+        # wrote to are worth suggesting. The hidden ones are listed too, an
+        # address of the domain the mailbox never wrote to included.
+        # Found from the messages the mailbox sent, their sender being one of
+        # its contacts, rather than from the recipients of its contacts: its
+        # own address is one of every message it received. An EXISTS per
+        # contact, or'ed with the hidden ones, went through the recipients of
+        # every mailbox and got the query JIT-compiled on each call.
+        written_to = models.MessageRecipient.objects.filter(
+            message__sender__in=contacts,
+            message__is_sender=True,
+            message__is_draft=False,
+        ).values("contact_id")
+        queryset = contacts.filter(Q(id__in=written_to) | Q(is_suggested=False))
+
+        # filter by search query on name and email (multi-word)
+        if search_query:
+            queryset = self.filter_by_search(queryset, search_query)
+
+        if selected_mailbox:
             # get all contacts with same domain as the selected mailbox
-            domain_contacts_ids = models.Mailbox.objects.filter(
-                domain=mailbox_access.mailbox.domain
-            ).values_list("contact__id", flat=True)
             extended_queryset = models.Contact.objects.filter(
-                id__in=domain_contacts_ids
-            ).select_related("mailbox", "mailbox__domain")
+                mailboxes__domain_id=selected_mailbox.domain_id
+            )
 
             # some contacts from the same domain may appear in the contacts
             # of the selected mailbox, so we need to exclude them
@@ -169,7 +172,7 @@ class ContactViewSet(
             # through the contact of the mailbox holding it in the same domain
             extended_queryset = extended_queryset.exclude(
                 email__in=models.Contact.objects.filter(
-                    mailbox=mailbox_access.mailbox, is_suggested=False
+                    mailbox=selected_mailbox, is_suggested=False
                 ).values_list("email", flat=True)
             )
             # apply search filter to extended queryset
@@ -177,15 +180,10 @@ class ContactViewSet(
                 extended_queryset = self.filter_by_search(
                     extended_queryset, search_query
                 )
-        else:
-            editable_mailbox_ids = set(
-                self.request.user.mailbox_accesses.filter(
-                    role__in=enums.MAILBOX_ROLES_CAN_EDIT
-                ).values_list("mailbox_id", flat=True)
-            )
 
         # finally merge base and extended querysets
         queryset = queryset.union(extended_queryset).order_by("name", "email")
+        selected_mailbox_id = selected_mailbox.id if selected_mailbox else None
         serializer = serializers.ContactSuggestionSerializer(
             queryset,
             many=True,
