@@ -1233,6 +1233,28 @@ class TestCalendarRsvpIntoCopy:
 
         assert self._get(calendar_url, "sabredav-delivered").text == before
 
+    def test_update_of_a_date_is_refused(
+        self, mailbox, caldav_channel, radicale_with_calendar
+    ):
+        """The email moves the 3rd again. An answer only would keep the
+        old time."""
+        calendar_url, put_event = radicale_with_calendar
+        series = self._vevent(mailbox, "20260601T100000Z", self.SERIES)
+        moved = self._vevent(
+            mailbox, "20260603T150000Z", "RECURRENCE-ID:20260603T100000Z", "SEQUENCE:0"
+        )
+        put_event("sabredav-delivered", self._ics(series, moved))
+        before = self._get(calendar_url, "sabredav-delivered").text
+        moved_again = self._vevent(
+            mailbox, "20260603T170000Z", "RECURRENCE-ID:20260603T100000Z", "SEQUENCE:1"
+        )
+
+        self._refused(
+            caldav_channel, mailbox, self._ics(moved_again), "another version"
+        )
+
+        assert self._get(calendar_url, "sabredav-delivered").text == before
+
     def test_date_with_another_timezone_is_refused(
         self, mailbox, caldav_channel, radicale_with_calendar
     ):

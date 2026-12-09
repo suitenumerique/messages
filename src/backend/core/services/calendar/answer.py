@@ -147,7 +147,9 @@ def merge_answer(stored, invitation, identity, partstat):
       only.
     - An invitation without a master is an answer to one date. The answer
       goes to the exception of this date in the copy only. The copy must
-      have it, with the same RECURRENCE-ID as written.
+      have it, with the same RECURRENCE-ID as written. An invitation with
+      a higher SEQUENCE than this exception is refused: the copy shares
+      its timezones with the series, so the update can move other dates.
 
     ``SCHEDULE-AGENT=CLIENT`` also goes away from each ORGANIZER, in the
     master and in the exceptions. "Add to calendar" sets it. Without it, a
@@ -164,6 +166,8 @@ def merge_answer(stored, invitation, identity, partstat):
         target, reason = _find_date(events, vevents[0])
         if reason:
             return reason
+        if _sequence(vevents[0]) > _sequence(target):
+            return AnswerRefusal.DATE_CONFLICT
         if not _set_answer(target, identity, partstat):
             return AnswerRefusal.NOT_INVITED
     elif stored_master is None:
