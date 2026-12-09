@@ -17,6 +17,10 @@ class AnswerRefusal(StrEnum):
         "The calendar has the series but not this date. Answer it in the calendar."
     )
     AMBIGUOUS_DATE = "The calendar has this date more than one time."
+    DATE_CONFLICT = (
+        "The calendar has another version of a date of this event. "
+        "Answer it in the calendar."
+    )
 
 
 def _components(cal, name):
@@ -28,10 +32,6 @@ def _sequence(vevent):
         return int(vevent.get("SEQUENCE", 0))
     except (TypeError, ValueError):
         return 0
-
-
-def _is_single(vevent):
-    return not any(name in vevent for name in ("RECURRENCE-ID", "RRULE", "RDATE"))
 
 
 def _set_answer(vevent, identity, partstat):
@@ -49,6 +49,63 @@ def _written(vevent):
     recurrence_id = vevent["RECURRENCE-ID"]
     params = recurrence_id.params
     return recurrence_id.to_ical(), params.get("TZID"), params.get("RANGE")
+
+
+def _date_of(vevent):
+    """Return the value and TZID of the RECURRENCE-ID, or None for a master.
+
+    RANGE is not part of the date: it changes the scope of the exception,
+    not the date that it replaces.
+    """
+    return _written(vevent)[:2] if "RECURRENCE-ID" in vevent else None
+
+
+def _keep_answer(vevent, old, identity):
+    """Copy the PARTSTAT and RSVP of ``identity`` from ``old`` to ``vevent``."""
+    olds = attendees_of(old, identity)
+    news = attendees_of(vevent, identity)
+    if not olds or not news:
+        return
+    for name in ("PARTSTAT", "RSVP"):
+        if name in olds[0].params:
+            news[0].params[name] = olds[0].params[name]
+        else:
+            news[0].params.pop(name, None)
+
+
+def _apply_update(stored, invitation, identity, events, vevents):
+    """Replace the events and timezones of ``stored`` with the invitation's.
+
+    Each new event keeps the VALARM components of the stored event of the
+    same date. A date with the same SEQUENCE did not change, so it also
+    keeps the answer of ``identity``. A date with a higher SEQUENCE takes
+    the answer of the invitation.
+
+    Returns ``DATE_CONFLICT``, with no change, when a stored date has a
+    higher SEQUENCE than the same date in the invitation, or when the
+    invitation does not have a stored date. In the first case the updates
+    came out of order. In the second case the organizer removed the date,
+    or moved it after the invitation. Each date has its own SEQUENCE, so a
+    comparison with the master cannot tell the two apart. A mix of the two
+    versions is not safe either: the new rules of a TZID or the new RRULE
+    can move a kept date.
+    """
+    pairs = [(v, e) for v in vevents for e in events if _date_of(e) == _date_of(v)]
+    if any(_sequence(old) > _sequence(vevent) for vevent, old in pairs):
+        return AnswerRefusal.DATE_CONFLICT
+    dates = {_date_of(v) for v in vevents}
+    if any(_date_of(e) not in dates for e in events):
+        return AnswerRefusal.DATE_CONFLICT
+    for vevent, old in pairs:
+        vevent.subcomponents += _components(old, "VALARM")
+        if _date_of(vevent) is not None and _sequence(old) == _sequence(vevent):
+            _keep_answer(vevent, old, identity)
+    stored.subcomponents = (
+        _components(invitation, "VTIMEZONE")
+        + [c for c in stored.subcomponents if c.name not in ("VTIMEZONE", "VEVENT")]
+        + vevents
+    )
+    return None
 
 
 def _find_date(events, date):
@@ -79,11 +136,15 @@ def merge_answer(stored, invitation, identity, partstat):
     in place. Returns None, or the ``AnswerRefusal`` when ``stored`` does
     not change.
 
-    - A single event takes the details and the timezones of the invitation
-      only when the invitation has a higher SEQUENCE. It keeps its VALARM
-      components. Else only the PARTSTAT changes.
-    - An invitation with a master is an answer to the series, also when it
-      has exceptions. The answer goes to the master of the copy only.
+    - An invitation with a master and a higher SEQUENCE than the master of
+      the copy is an update. Its events and timezones replace the ones of
+      the copy, see ``_apply_update``. Each event keeps the VALARM
+      components of its date. An exception that did not change keeps its
+      answer. A date of the copy that is newer or that the invitation does
+      not have refuses the update.
+    - Else an invitation with a master is an answer to the series, also
+      when it has exceptions. The answer goes to the master of the copy
+      only.
     - An invitation without a master is an answer to one date. The answer
       goes to the exception of this date in the copy only. The copy must
       have it, with the same RECURRENCE-ID as written.
@@ -105,24 +166,12 @@ def merge_answer(stored, invitation, identity, partstat):
             return reason
         if not _set_answer(target, identity, partstat):
             return AnswerRefusal.NOT_INVITED
-    elif (
-        len(vevents) == 1
-        and len(events) == 1
-        and _is_single(master)
-        and _is_single(events[0])
-        and _sequence(master) > _sequence(events[0])
-    ):
-        # An update that the copy does not have. The copy keeps its alarms.
-        # The new event uses the timezones of the email. No other event of
-        # the copy uses the old timezones.
-        master.subcomponents += _components(events[0], "VALARM")
-        stored.subcomponents = _components(invitation, "VTIMEZONE") + [
-            master if c is events[0] else c
-            for c in stored.subcomponents
-            if c.name != "VTIMEZONE"
-        ]
     elif stored_master is None:
         return AnswerRefusal.NO_SERIES
+    elif _sequence(master) > _sequence(stored_master):
+        reason = _apply_update(stored, invitation, identity, events, vevents)
+        if reason:
+            return reason
     elif not _set_answer(stored_master, identity, partstat):
         return AnswerRefusal.NOT_INVITED
 

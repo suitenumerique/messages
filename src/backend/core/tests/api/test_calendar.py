@@ -1070,6 +1070,91 @@ class TestCalendarRsvpIntoCopy:
         assert event["ATTENDEE"].params["PARTSTAT"] == "ACCEPTED"
         assert [a["TRIGGER"].to_ical() for a in event.walk("VALARM")] == [b"-PT15M"]
 
+    def test_series_update_applies_and_keeps_the_alarms(
+        self,
+        api_client,
+        mailbox,
+        caldav_channel,
+        user_with_mailbox,
+        radicale_with_calendar,
+    ):
+        """The organizer moved the series and the 3rd. The copy has the old
+        version. Each date keeps its alarm. The user declined the 4th, which
+        did not change, so the 4th keeps this answer."""
+        calendar_url, put_event = radicale_with_calendar
+        old_series = self._vevent(
+            mailbox, "20260601T100000Z", self.SERIES, "SEQUENCE:0"
+        )
+        old_moved = self._vevent(
+            mailbox, "20260603T150000Z", "RECURRENCE-ID:20260603T100000Z", "SEQUENCE:0"
+        )
+        fourth = self._vevent(
+            mailbox, "20260604T150000Z", "RECURRENCE-ID:20260604T100000Z", "SEQUENCE:0"
+        )
+        declined = fourth.replace(
+            "PARTSTAT=NEEDS-ACTION;RSVP=TRUE", "PARTSTAT=DECLINED"
+        )
+        put_event(
+            "sabredav-delivered",
+            self._ics(old_series + self.ALARM, old_moved + self.ALARM, declined),
+        )
+        series = self._vevent(mailbox, "20260601T140000Z", self.SERIES, "SEQUENCE:1")
+        moved = self._vevent(
+            mailbox, "20260603T160000Z", "RECURRENCE-ID:20260603T100000Z", "SEQUENCE:1"
+        )
+
+        self._answer(
+            api_client, mailbox, user_with_mailbox, self._ics(series, moved, fourth)
+        )
+
+        copy = self._copy(calendar_url)
+        assert copy[None]["DTSTART"].to_ical() == b"20260601T140000Z"
+        assert copy[None]["ATTENDEE"].params["PARTSTAT"] == "ACCEPTED"
+        moved_date = copy[b"20260603T100000Z"]
+        assert moved_date["DTSTART"].to_ical() == b"20260603T160000Z"
+        assert moved_date["ATTENDEE"].params["PARTSTAT"] == "ACCEPTED"
+        fourth_date = copy[b"20260604T100000Z"]
+        assert fourth_date["ATTENDEE"].params["PARTSTAT"] == "DECLINED"
+        assert "RSVP" not in fourth_date["ATTENDEE"].params
+        for event in (copy[None], moved_date):
+            assert [a["TRIGGER"].to_ical() for a in event.walk("VALARM")] == [b"-PT15M"]
+
+    @pytest.mark.parametrize(
+        ("recurrence_id", "email_has_the_date"),
+        [
+            ("RECURRENCE-ID:20260603T100000Z", True),
+            ("RECURRENCE-ID;RANGE=THISANDFUTURE:20260603T100000Z", True),
+            ("RECURRENCE-ID:20260603T100000Z", False),
+        ],
+    )
+    def test_series_update_with_another_version_of_a_date_is_refused(
+        self,
+        mailbox,
+        caldav_channel,
+        radicale_with_calendar,
+        recurrence_id,
+        email_has_the_date,
+    ):
+        """The copy has a newer version of the 3rd than the email, or the
+        email does not have the 3rd. The organizer can have removed the 3rd,
+        or moved it after the email. A RANGE does not change the date."""
+        calendar_url, put_event = radicale_with_calendar
+        old_series = self._vevent(
+            mailbox, "20260601T100000Z", self.SERIES, "SEQUENCE:0"
+        )
+        newer = self._vevent(mailbox, "20260603T170000Z", recurrence_id, "SEQUENCE:2")
+        put_event("sabredav-delivered", self._ics(old_series, newer))
+        before = self._get(calendar_url, "sabredav-delivered").text
+        series = self._vevent(mailbox, "20260601T140000Z", self.SERIES, "SEQUENCE:1")
+        older = self._vevent(
+            mailbox, "20260603T160000Z", "RECURRENCE-ID:20260603T100000Z", "SEQUENCE:1"
+        )
+        email = self._ics(series, older) if email_has_the_date else self._ics(series)
+
+        self._refused(caldav_channel, mailbox, email, "another version")
+
+        assert self._get(calendar_url, "sabredav-delivered").text == before
+
     def test_update_takes_the_timezone_of_the_email(
         self,
         api_client,
