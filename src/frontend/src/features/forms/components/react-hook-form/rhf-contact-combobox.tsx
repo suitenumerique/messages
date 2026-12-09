@@ -22,6 +22,8 @@ type RhfContactComboBoxProps = Omit<ComboBoxProps, 'options'> & {
     warning?: boolean;
 };
 
+type ContactsListQueryKey = ReturnType<typeof getContactsListQueryKey>;
+
 const CONTACTS_STALE_TIME = 5 * 60 * 1000;
 const HIDDEN_SUGGESTIONS_LIMIT = 5;
 
@@ -68,49 +70,58 @@ export const RhfContactComboBox = ({ warning = false, mailbox, ...props }: RhfCo
             staleTime: CONTACTS_STALE_TIME,
         }
     });
-    // Hidden or shown at once rather than once the whole list came back: the
-    // server only confirms what the list said the user may change. The list
-    // gets back to its previous state if it refuses.
+    const updateListedContact = (
+        queryKey: ContactsListQueryKey,
+        id: string,
+        update: (contact: ContactSuggestion) => ContactSuggestion,
+    ) => {
+        queryClient.setQueryData<contactsListResponse>(queryKey, (list) => list && {
+            ...list,
+            data: list.data.map((contact) => contact.id === id ? update(contact) : contact),
+        });
+    };
+    // Hidden or shown at once, then replaced by the contact the server answers
+    // with: the whole list is not fetched again for it. Only that contact gets
+    // back to its previous state if the server refuses, another one hidden
+    // meanwhile staying hidden.
     const updateContactMutation = useContactsPartialUpdate({
         mutation: {
             onMutate: async ({ id, data, params }) => {
                 const queryKey = getContactsListQueryKey({ mailbox_id: params?.mailbox_id });
                 await queryClient.cancelQueries({ queryKey });
-                const previous = queryClient.getQueryData<contactsListResponse>(queryKey);
-                queryClient.setQueryData<contactsListResponse>(queryKey, (list) => list && {
-                    ...list,
-                    data: list.data.map((contact) => contact.id === id
-                        ? { ...contact, is_suggested: data.is_suggested ?? contact.is_suggested }
-                        : contact
-                    ),
-                });
+                const previous = queryClient.getQueryData<contactsListResponse>(queryKey)
+                    ?.data.find((contact) => contact.id === id);
+                updateListedContact(queryKey, id, (contact) => ({
+                    ...contact,
+                    is_suggested: data.is_suggested ?? contact.is_suggested,
+                }));
                 return { queryKey, previous };
             },
-            onError: (_error, _variables, context) => {
-                if (context?.previous) queryClient.setQueryData(context.queryKey, context.previous);
+            // Hiding an address of the domain gives the mailbox a contact of
+            // its own for it, under another id.
+            onSuccess: ({ data: updated }, { id }, context) => {
+                updateListedContact(context.queryKey, id, () => updated);
             },
-            onSettled: (_contact, _error, { params }) => {
-                queryClient.invalidateQueries({ queryKey: getContactsListQueryKey({ mailbox_id: params?.mailbox_id }) });
+            onError: (_error, { id }, context) => {
+                const previous = context?.previous;
+                if (previous) updateListedContact(context.queryKey, id, () => previous);
             },
         },
     });
-    // MARK: Currently the contact list endpoint is not paginated, so we get the full list of contact
-    // At first it is good as we are able to filter locally so we have a really good reactive UI
-    // But I don't sure this strategy scale well with a lot of contacts
-    // Searched as the server does: every word, in the name or the address,
-    // case and accents aside.
+    // The whole list is fetched once and searched here, for suggestions that
+    // come up as the user types: normalized once, not on each keystroke.
+    const searchableContacts = useMemo(
+        () => (contactsQuery.data?.data ?? []).map(
+            (contact) => StringHelper.toSearchable(contact, contact.name, contact.email)
+        ),
+        [contactsQuery.data?.data]
+    );
+    // Matched as the server does: every word, in the name or the address,
+    // case and accents aside. Only the first suggestions are offered, so the
+    // ones starting with what is typed come first.
     const contacts = useMemo(
-        () => {
-            const contacts = contactsQuery.data?.data || [];
-            const words = StringHelper.normalizeForSearch(searchQuery).split(/\s+/).filter(Boolean);
-            if (words.length === 0) return contacts;
-            return contacts.filter((contact) => {
-                const name = StringHelper.normalizeForSearch(contact.name ?? "");
-                const email = StringHelper.normalizeForSearch(contact.email);
-                return words.every((word) => name.includes(word) || email.includes(word));
-            });
-        },
-        [contactsQuery.data?.data, searchQuery]
+        () => StringHelper.search(searchableContacts, searchQuery),
+        [searchableContacts, searchQuery]
     );
 
     const contactsOptions = useMemo(

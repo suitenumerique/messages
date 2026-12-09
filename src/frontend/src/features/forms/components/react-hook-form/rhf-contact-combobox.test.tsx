@@ -72,9 +72,12 @@ const patches = () => fetchMock.mock.calls
     .filter(([, init]) => init?.method === "PATCH")
     .map(([url, init]) => ({ url, body: JSON.parse(String(init?.body)) }));
 // The contact lists fetched: i18n loads its translations through the same
-// `fetch`, whenever its initialization gets to it.
+// `fetch`, whenever its initialization gets to it. The API is called on its
+// own origin.
 const listRequests = () => fetchMock.mock.calls
-    .filter(([url, init]) => init?.method !== "PATCH" && url.startsWith("/api/v1.0/contacts/"))
+    .filter(([url, init]) => (
+        init?.method !== "PATCH" && new URL(url, window.location.origin).pathname === "/api/v1.0/contacts/"
+    ))
     .map(([url]) => url);
 
 const Form = ({ children }: { children: ReactNode }) => {
@@ -184,7 +187,7 @@ describe("RhfContactComboBox", () => {
         expect(listRequests()).toEqual([]);
     });
 
-    it("searches every word in the name or the address, case and accents aside, as the server", async () => {
+    it("searches every word in the name or the address, case and accents aside, the ones starting with it first", async () => {
         const LEGER = "leger@example.org";
         const { input } = await renderField([
             contact(BOB, { name: "Bob Léger" }),
@@ -193,7 +196,7 @@ describe("RhfContactComboBox", () => {
         ]);
 
         await typeInto(input, "LÉGER");
-        expect(suggestedEmails()).toEqual([expect.stringContaining(BOB), expect.stringContaining(LEGER)]);
+        expect(suggestedEmails()).toEqual([expect.stringContaining(LEGER), expect.stringContaining(BOB)]);
         await typeInto(input, "leger  bob");
         expect(suggestedEmails()).toEqual([expect.stringContaining(BOB)]);
     });
@@ -240,6 +243,62 @@ describe("RhfContactComboBox", () => {
         answerList = () => new Promise(() => {});
 
         release(false);
+        await settle();
+
+        expect(suggestedEmails()).toEqual([
+            expect.stringContaining(BOB),
+            expect.stringContaining(CAROL),
+        ]);
+    });
+
+    it("keeps the list as the server answered, without fetching it again", async () => {
+        const { input } = await renderField([contact(BOB), contact(CAROL)]);
+
+        await toggleHighlighted(input);
+        await settle();
+
+        expect(patches()).toHaveLength(1);
+        expect(listRequests()).toEqual([]);
+        expect(suggestedEmails()).toEqual([expect.stringContaining(CAROL)]);
+    });
+
+    it("shows an address of the domain again through the contact the mailbox got for it", async () => {
+        const AGENT = "agent@example.com";
+        // Hiding an address of the domain gives the mailbox a contact of its own.
+        answerPatch = async (_url, init) => json(200, contact(AGENT, {
+            id: "own-agent-id",
+            is_suggested: JSON.parse(String(init?.body)).is_suggested,
+        }));
+        const { input } = await renderField([contact(AGENT, { id: "domain-agent-id" })]);
+
+        await toggleHighlighted(input);
+        await settle();
+        await typeInto(input, "agent");
+        await pressKey(input, { key: "ArrowDown" });
+        await toggleHighlighted(input);
+        await settle();
+
+        expect(patches()).toEqual([
+            { url: expect.stringMatching(`/contacts/domain-agent-id/\\?mailbox_id=${FROM.id}$`), body: { is_suggested: false } },
+            { url: expect.stringMatching(`/contacts/own-agent-id/\\?mailbox_id=${FROM.id}$`), body: { is_suggested: true } },
+        ]);
+        expect(suggestedEmails()).toEqual([expect.stringContaining(AGENT)]);
+        expect(listRequests()).toEqual([]);
+    });
+
+    it("suggests again only the contact the server refused to hide", async () => {
+        const DAVE = "dave@example.com";
+        const releaseBob = holdPatch();
+        const { input } = await renderField([contact(BOB), contact(CAROL), contact(DAVE)]);
+        await toggleHighlighted(input);
+        await settle();
+        answerPatch = async (url, init) => applyPatch(url, init);
+        await pressKey(input, { key: "ArrowDown" });
+        await toggleHighlighted(input);
+        await settle();
+        expect(suggestedEmails()).toEqual([expect.stringContaining(CAROL)]);
+
+        releaseBob(false);
         await settle();
 
         expect(suggestedEmails()).toEqual([
