@@ -1,4 +1,5 @@
 import { getNativeCsrfToken } from "@/features/native/csrf";
+import { getChosenApiOrigin } from "@/features/native/mail-domain";
 import { isNativePlatform } from "@/features/native/platform";
 import { getWebCsrfToken } from "./csrf";
 
@@ -32,7 +33,8 @@ export const isJson = (str: string) => {
 };
 
 export function getApiOrigin() {
-  return import.meta.env.NEXT_PUBLIC_API_ORIGIN ||
+  return getChosenApiOrigin() ||
+    import.meta.env.NEXT_PUBLIC_API_ORIGIN ||
     (typeof window !== "undefined" ? window.location.origin : "");
 }
 

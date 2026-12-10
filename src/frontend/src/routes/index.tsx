@@ -1,3 +1,4 @@
+import { useEffect } from "react";
 import { createFileRoute, useSearch } from "@tanstack/react-router";
 import { useTranslation } from "react-i18next";
 import { Hero, HomeGutter, Footer, ProConnectButton, useResponsive } from "@gouvfr-lasuite/ui-components";
@@ -7,6 +8,8 @@ import { MainLayout } from "@/features/layouts/components/main";
 import { LanguagePicker } from "@/features/layouts/components/main/language-picker";
 import { AppLayout } from "@/features/layouts/components/main/layout";
 import { LeftPanel } from "@/features/layouts/components/main/left-panel";
+import { consumeLoginHint } from "@/features/native/mail-domain";
+import { ChosenServer } from "@/features/native/mail-domain-screen";
 import { SKIP_LINK_TARGET_ID } from "@/features/ui/components/skip-link";
 import { FeedbackWidget } from "@/features/ui/components/feedback-widget";
 import { useTheme } from "@/features/providers/theme";
@@ -18,18 +21,24 @@ const HomePage = () => {
   const { user } = useAuth();
   const { isDesktop } = useResponsive();
   const searchParams = useSearch({ strict: false }) as { next?: string };
+  const nextUrl = typeof searchParams.next === "string" ? searchParams.next : undefined;
   const headerIconName = isDesktop ? `app-logo-${variant}` : `app-icon-${variant}`;
   const heroIconName = isDesktop ? `app-icon-${variant}` : `app-logo-${variant}`;
 
   useDocumentTitle();
+
+  useEffect(() => {
+    if (user) return;
+    const loginHint = consumeLoginHint();
+    if (loginHint) login(nextUrl, loginHint);
+  }, [user, nextUrl]);
 
   if (user) {
     return <MainLayout />;
   }
 
   const handleLogin = () => {
-    const nextParam = searchParams.next;
-    login(typeof nextParam === "string" ? nextParam : undefined);
+    login(nextUrl);
   };
 
   return (
@@ -48,7 +57,12 @@ const HomePage = () => {
             title={t("Simple and intuitive messaging")}
             banner={`/images/banner-${variant}.webp`}
             subtitle={t("Send and receive your messages in an instant.")}
-            mainButton={<ProConnectButton onClick={handleLogin} />}
+            mainButton={
+              <>
+                <ProConnectButton onClick={handleLogin} />
+                <ChosenServer />
+              </>
+            }
           />
         </HomeGutter>
         {themeConfig.footer && (

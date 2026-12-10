@@ -43,6 +43,7 @@ interface ImportMetaEnv {
   // device. Also declared natively (Android manifestPlaceholder, iOS build
   // setting) from the same variable — see auth.ts.
   readonly MOBILE_AUTH_SCHEME?: string;
+  readonly MOBILE_ASK_MAIL_DOMAIN?: string;
 }
 
 interface ImportMeta {

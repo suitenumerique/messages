@@ -13,6 +13,8 @@ import { initSentry } from "@/features/sentry";
 import { handle } from '@/features/utils/errors';
 import { resumeNativeLogin } from "./features/native/auth";
 import { initNativeDeepLinks } from "./features/native/deep-link";
+import { getChosenApiOrigin, isAskingMailDomain } from "./features/native/mail-domain";
+import { MailDomainScreen } from "./features/native/mail-domain-screen";
 import { syncKeyboardAccessoryBarWithFocus } from "./features/native/keyboard";
 import {
   checkAndStageOtaUpdate,
@@ -82,6 +84,12 @@ export const bootstrap = async () => {
   const container = document.getElementById("root");
   if (!container) throw new Error("#root element not found in index.html");
 
+  if (isAskingMailDomain() && !getChosenApiOrigin()) {
+    initI18n(resolveConfig(undefined));
+    createRoot(container).render(<MailDomainScreen />);
+    return;
+  }
+
   try {
     let response: configRetrieveResponse | undefined;
     try {
@@ -99,8 +107,9 @@ export const bootstrap = async () => {
     // to apply it, and backgrounding the app applies it anyway. Foreground
     // returns re-check on a throttle so long-lived sessions catch releases
     // (and emergency rollbacks) too.
-    void checkAndStageOtaUpdate(config.MOBILE_OTA_MANIFEST_URL);
-    listenForOtaUpdatesOnResume(config.MOBILE_OTA_MANIFEST_URL);
+    const otaManifestUrl = isAskingMailDomain() ? undefined : config.MOBILE_OTA_MANIFEST_URL;
+    void checkAndStageOtaUpdate(otaManifestUrl);
+    listenForOtaUpdatesOnResume(otaManifestUrl);
     initSentry(config);
     initI18n(config);
     installThemeFavicons(config.THEME_CONFIG.theme);

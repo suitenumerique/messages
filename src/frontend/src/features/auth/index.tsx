@@ -100,11 +100,11 @@ const sanitizeNextUrl = (raw?: string): string | undefined => {
   }
 };
 
-export const login = (nextUrl?: string) => {
+export const login = (nextUrl?: string, loginHint?: string) => {
   if (isNativePlatform()) {
     // Only a real failure rejects (a dismissed browser sheet resolves
     // quietly): tell the user, the login screen is still there to retry.
-    nativeLogin().catch((error: unknown) => {
+    nativeLogin(loginHint).catch((error: unknown) => {
       console.error("Native login failed:", error);
       addToast(
         <ToasterItem type="error">
@@ -117,6 +117,7 @@ export const login = (nextUrl?: string) => {
   const safeNext = sanitizeNextUrl(nextUrl);
   const params: Record<string, string> = {};
   if (safeNext) params.next = safeNext;
+  if (loginHint) params.login_hint = loginHint;
   // Marker read back after the OIDC callback to detect a failed sign-in
   // (e.g. no Messages user exists for the authenticated identity).
   markLoginAttempt();

@@ -103,6 +103,16 @@ describe("nativeLogin", () => {
     expect(localStorage.getItem(PENDING_LOGIN_KEY)).toBeNull();
   });
 
+  it("passes a login hint on to the identity provider", async () => {
+    const ctx = await loadAuth();
+    ctx.openAuthSession.mockResolvedValue(CALLBACK);
+
+    await ctx.auth.nativeLogin("jane@example.org");
+
+    const authenticateUrl = new URL(ctx.openAuthSession.mock.calls[0][0] as string);
+    expect(authenticateUrl.searchParams.get("login_hint")).toBe("jane@example.org");
+  });
+
   it("persists the PKCE verifier before opening the browser", async () => {
     const ctx = await loadAuth();
     let persistedWhileOpen: string | null = null;
