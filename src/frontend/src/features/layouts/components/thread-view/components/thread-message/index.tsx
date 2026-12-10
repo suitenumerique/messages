@@ -21,7 +21,7 @@ import ThreadMessageHeader from "./thread-message-header";
 import ThreadMessageFooter from "./thread-message-footer";
 import { sortBannersBySeverity, ThreadMessageBannerItem } from "./thread-message-banners";
 import { useMessageStateBanners } from "./use-message-state-banners";
-import { CalendarInvite } from "../calendar-invite";
+import { CalendarInviteCard } from "./calendar-invite-card";
 import { SpamReport, ThreadMessageProps } from "./types";
 import { BodyPart } from "./renderers";
 import { DriveFile } from "@/features/forms/components/message-form/drive-attachment-picker";
@@ -431,10 +431,10 @@ export const ThreadMessage = forwardRef<HTMLSpanElement, ThreadMessageProps>(
                         {hasCalendarInvites && !isFolded && isMessageReady && (
                             <div className="thread-message__calendar-invites">
                                 {calendarAttachments.map((attachment) => (
-                                    <CalendarInvite
+                                    <CalendarInviteCard
                                         key={attachment.blobId}
                                         attachment={attachment}
-                                        canDownload={!spamReport}
+                                        spamReport={spamReport}
                                         mailboxId={selectedMailbox?.id}
                                         mailboxEmail={selectedMailbox?.email}
                                     />

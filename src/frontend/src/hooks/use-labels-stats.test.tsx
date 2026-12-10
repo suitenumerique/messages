@@ -187,6 +187,18 @@ describe("useLabelStats", () => {
         expect(labelsStatsCalls()).toBe(2);
     });
 
+    it("still refetches within the stale time when the device clock was set back", async () => {
+        await render(["label-1"]);
+        vi.setSystemTime(Date.now() - 24 * 60 * 60 * 1000);
+        labelsUnread = { "label-1": 2 };
+
+        await invalidate();
+        await advance(LABELS_STATS_STALE_TIME);
+
+        expect(labelsStatsCalls()).toBe(2);
+        expect(badge("label-1")).toBe("2");
+    });
+
     it("refreshes the counts of a mailbox left before the invalidation landed", async () => {
         await render(["label-1"]);
         await render(["label-1"], { mailboxId: "mailbox-2" });

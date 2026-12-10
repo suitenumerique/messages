@@ -60,11 +60,14 @@ export const useLabelStats = ({ mailboxId, labelId, fields }: UseLabelStatsOptio
             // request, and the last of them still reaches the badges. Failed
             // attempts are retried at the same pace. A hidden tab skips the
             // ticks, so its first tick once visible again does the refetch;
-            // the one-second floor keeps those skipped ticks cheap.
+            // the one-second floor keeps those skipped ticks cheap. The last
+            // attempt is in the future when the device clock was set back
+            // since: never wait longer than `LABELS_STATS_STALE_TIME`.
             refetchInterval: ({ state }) => {
                 if (!state.isInvalidated || state.fetchStatus === 'fetching') return false;
                 const lastAttemptAt = Math.max(state.dataUpdatedAt, state.errorUpdatedAt);
-                return Math.max(lastAttemptAt + LABELS_STATS_STALE_TIME - Date.now(), 1000);
+                const remaining = lastAttemptAt + LABELS_STATS_STALE_TIME - Date.now();
+                return Math.min(Math.max(remaining, 1000), LABELS_STATS_STALE_TIME);
             },
             select: (response) => response.status === 200 ? response.data[labelId] : undefined,
         },

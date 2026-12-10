@@ -9,6 +9,7 @@ import { Mailbox, ReadMessageTemplate, MessageTemplateTypeChoices, useMailboxesM
 import { Banner } from "@/features/ui/components/banner";
 import { addToast, ToasterItem } from "@/features/ui/components/toaster";
 import { ModalComposeMailboxAutoreply } from "../modal-compose-mailbox-autoreply";
+import { formatRangeDays } from "../modal-compose-mailbox-autoreply/autoreply-schedule";
 import { Badge } from "@/features/ui/components/badge";
 
 type AutoreplyDataGridProps = {
@@ -24,18 +25,7 @@ const formatSchedule = (t: (key: string) => string, metadata?: MessageTemplateMe
     if (scheduleType === "always") return t("Always");
 
     if (scheduleType === "date_range") {
-        const startAt = metadata.start_at as string | undefined;
-        const endAt = metadata.end_at as string | undefined;
-        if (startAt && endAt) {
-            try {
-                const start = new Date(startAt).toLocaleDateString();
-                const end = new Date(endAt).toLocaleDateString();
-                return `${start} – ${end}`;
-            } catch {
-                return t("Date range");
-            }
-        }
-        return t("Date range");
+        return formatRangeDays(metadata) ?? t("Date range");
     }
 
     if (scheduleType === "recurring_weekly") {
