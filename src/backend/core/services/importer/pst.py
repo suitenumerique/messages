@@ -1633,6 +1633,8 @@ def _pst_labels_flags(folder_type, folder_path, message_flags, flag_status):
         imap_labels.append("Trash")
     elif folder_type == FOLDER_TYPE_OUTBOX:
         imap_labels.append("OUTBOX")
+    elif folder_type == FOLDER_TYPE_INBOX and not folder_path:
+        imap_labels.append("INBOX")
     elif folder_type in (FOLDER_TYPE_INBOX, FOLDER_TYPE_DRAFTS):
         pass
     elif folder_path:
