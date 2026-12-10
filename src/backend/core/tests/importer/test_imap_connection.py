@@ -23,6 +23,7 @@ from core.services.importer.imap import (
     create_folder_mapping,
     decode_imap_utf7,
     folder_may_hold_mail,
+    get_selectable_folders,
     select_imap_folder,
     uid_fetch_message,
     uid_search_all,
@@ -92,16 +93,19 @@ class TestImapHelperHardening:
 
 class TestImapFolderHelpers:
     def test_parse_folder_info_variants(self):
-        assert (
-            _parse_imap_folder_info('(\\HasNoChildren) "/" "INBOX.Sent"')
-            == "INBOX.Sent"
+        assert _parse_imap_folder_info('(\\HasNoChildren) "/" "INBOX.Sent"') == (
+            "INBOX.Sent",
+            "/",
         )
         # Dovecot/Courier send INBOX as a bare atom: the separator space must
         # not leak into the name (a ``" INBOX"`` folder is unselectable).
-        assert _parse_imap_folder_info('(\\HasNoChildren) "/" INBOX') == "INBOX"
-        assert (
-            _parse_imap_folder_info('(\\HasNoChildren) "." INBOX.Sent') == "INBOX.Sent"
+        assert _parse_imap_folder_info('(\\HasNoChildren) "/" INBOX') == ("INBOX", "/")
+        assert _parse_imap_folder_info('(\\HasNoChildren) "." INBOX.Sent') == (
+            "INBOX.Sent",
+            ".",
         )
+        # A flat mailbox has no hierarchy delimiter at all.
+        assert _parse_imap_folder_info('(\\HasNoChildren) NIL "a.b"') == ("a.b", None)
         # Non-selectable folders are skipped entirely.
         assert _parse_imap_folder_info('(\\Noselect) "/" "[Gmail]"') is None
         # Malformed lines degrade to None, never raise.
@@ -122,9 +126,9 @@ class TestImapFolderHelpers:
 
     def test_parse_folder_info_ignores_attribute_text_in_name(self):
         """Only the attribute list is inspected, not the folder name."""
-        assert (
-            _parse_imap_folder_info('(\\HasNoChildren) "/" "Noselect notes"')
-            == "Noselect notes"
+        assert _parse_imap_folder_info('(\\HasNoChildren) "/" "Noselect notes"') == (
+            "Noselect notes",
+            "/",
         )
 
     @pytest.mark.parametrize(
@@ -202,14 +206,35 @@ class TestImapFolderHelpers:
         assert select_imap_folder(conn, "Ghost") is False
 
     def test_create_folder_mapping_decodes_imap_utf7(self):
-        mapping = create_folder_mapping(["INBOX/Envoy&AOk-s"])
+        mapping = create_folder_mapping({"INBOX/Envoy&AOk-s": "/"})
         assert mapping["INBOX/Envoy&AOk-s"] == "INBOX/Envoyés"
+
+    @pytest.mark.parametrize(
+        ("folder_info", "expected"),
+        [
+            ('() "." "Archive.Label.Sous Label"', "Archive/Label/Sous Label"),
+            ('() "." INBOX.Archive.Envoy&AOk-s', "INBOX/Archive/Envoyés"),
+            # Quoted strings escape the backslash, in the delimiter and the name.
+            ('() "\\\\" "Archive\\\\Label"', "Archive/Label"),
+            # Only the delimiter splits: a dot is part of the name elsewhere.
+            ('() "/" "Archive/v1.2"', "Archive/v1.2"),
+            ('() NIL "Archive.Label"', "Archive.Label"),
+        ],
+    )
+    def test_create_folder_mapping_nests_on_the_server_delimiter(
+        self, folder_info, expected
+    ):
+        """Labels nest on ``/`` whatever the delimiter of the source server."""
+        conn = MagicMock()
+        conn.list.return_value = ("OK", [folder_info.encode()])
+        mapping = create_folder_mapping(get_selectable_folders(conn))
+        assert list(mapping.values()) == [expected]
 
     def test_create_folder_mapping_keeps_homonym_subfolders_apart(self):
         """Subfolders sharing a name under different parents must not be
         merged into one label once the INBOX/ prefix is stripped."""
         folders = ["INBOX/Projet 1/Lu", "INBOX/Projet 2/Lu"]
-        mapping = create_folder_mapping(folders)
+        mapping = create_folder_mapping(dict.fromkeys(folders, "/"))
         labels = set()
         for folder in folders:
             folder_labels, _ = compute_labels_and_flags({}, [mapping[folder]], [])

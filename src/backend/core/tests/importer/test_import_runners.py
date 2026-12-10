@@ -700,7 +700,7 @@ def _patch_imap(uid_map, folders=("INBOX",), uidvalidity=1):
         patch("core.services.importer.imap.IMAPConnectionManager"),
         patch(
             "core.services.importer.imap.get_selectable_folders",
-            return_value=list(folders),
+            return_value=dict.fromkeys(folders, "/"),
         ),
         patch(
             "core.services.importer.imap.create_folder_mapping",
@@ -758,6 +758,48 @@ class TestRunImap:
         assert state["folders"]["INBOX"] == {"uidvalidity": 1, "last_uid": 2}
         channel.refresh_from_db()
         assert "folders" not in channel.settings["import"]
+
+    @staticmethod
+    def _import_dotted_folder(channel, folder):
+        """Import one message from ``folder``, listed by a server nesting its
+        folders on ``.``, with the real LIST parsing and folder mapping."""
+        raw = _eml_bytes(frm="s@example.com", subject="One", message_id="<n1@x>")
+        patchers = _patch_imap({folder: {1: ([], raw)}}, folders=(folder,))
+        manager = MagicMock()
+        manager.__enter__.return_value.list.return_value = (
+            "OK",
+            [f'(\\HasNoChildren) "." "{folder}"'.encode()],
+        )
+        patchers[:3] = [
+            patch(
+                "core.services.importer.imap.IMAPConnectionManager",
+                return_value=manager,
+            )
+        ]
+        result = _run_with_patches(patchers, lambda: run_imap(channel, {}))
+        assert result == (1, 0, 1)
+        return models.Message.objects.get(channel=channel)
+
+    @pytest.mark.parametrize(
+        "folder",
+        [
+            "Archive.Label.Sous Label",
+            "INBOX.Archive.Label.Sous Label",
+        ],
+    )
+    def test_folder_hierarchy_becomes_nested_labels(self, mailbox, user, folder):
+        """A server nesting its folders on another delimiter than ``/`` yields
+        a label tree, not one flat label named after the whole path."""
+        message = self._import_dotted_folder(_imap_channel(mailbox, user), folder)
+
+        assert set(mailbox.labels.values_list("name", flat=True)) == {
+            "Archive",
+            "Archive/Label",
+            "Archive/Label/Sous Label",
+        }
+        assert [label.name for label in message.thread.labels.all()] == [
+            "Archive/Label/Sous Label"
+        ]
 
     def test_transient_fetch_failure_does_not_advance_watermark(self, mailbox, user):
         """A fetch that raises must leave the watermark below the failed UID (so

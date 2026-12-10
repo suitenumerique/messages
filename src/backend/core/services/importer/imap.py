@@ -48,6 +48,11 @@ UID_FETCH_MAX_RETRIES = 3
 # LIST name attributes (lower-cased) marking an entry that cannot be SELECTed.
 UNSELECTABLE_FOLDER_ATTRIBUTES = frozenset({"\\noselect", "\\nonexistent"})
 
+# Hierarchy delimiter of a LIST response line (RFC 9051 §7.3.1), captured with
+# its backslash when escaped: folder names are kept escaped too.
+# https://www.rfc-editor.org/info/rfc9051/#section-7.3.1-13
+FOLDER_DELIMITER_PATTERN = re.compile(r'\s*\([^)]*\)\s*"(\\?[^"])"')
+
 # Response codes RFC 5530 defines as temporary: a NO carrying one says nothing
 # about whether the folder exists, so it must park the run, never let the
 # folder be skipped as "not a mailbox".
@@ -87,7 +92,7 @@ class IMAPFolderSelectError(RuntimeError):
 # connection (mapped to transient by `run_imap`) or a temporary refusal.
 _PROPAGATED_ERRORS = (OSError, imaplib.IMAP4.abort, TransientImportError)
 
-# The response code, when present, opens the refusal text (RFC 3501
+# The response code, when present, opens the refusal text (RFC 9051
 # ``resp-text``); what follows is free text that may echo a remote folder name.
 _RESPONSE_CODE = re.compile(rb"\s*\[([A-Za-z-]+)[\] ]")
 
@@ -329,11 +334,12 @@ class IMAPConnectionManager:
                 logger.debug("Error during IMAP logout: %s", e)
 
 
-def _parse_imap_folder_info(folder_info: str) -> str | None:
-    """Parse IMAP folder info and return the folder name."""
+def _parse_imap_folder_info(folder_info: str) -> tuple[str, str | None] | None:
+    """Parse IMAP folder info and return the folder name along with its
+    hierarchy delimiter (``None`` when the server sends none)."""
     try:
-        # Name attributes are case-insensitive (RFC 3501 §5.1): some servers
-        # send ``\NoSelect``, and ``\NonExistent`` (RFC 5258) implies it.
+        # Name attributes are case-insensitive (RFC 9051 §9): some servers
+        # send ``\NoSelect``, and ``\NonExistent`` implies it (§7.3.1).
         attributes_match = re.match(r"\s*\(([^)]*)\)", folder_info)
         if attributes_match:
             attributes = {a.lower() for a in attributes_match.group(1).split()}
@@ -355,20 +361,22 @@ def _parse_imap_folder_info(folder_info: str) -> str | None:
 
         if not folder_name or folder_name == "/":
             return None
-        return folder_name
+        delimiter_match = FOLDER_DELIMITER_PATTERN.match(folder_info)
+        return folder_name, delimiter_match.group(1) if delimiter_match else None
     except Exception as e:
         logger.error("Error parsing folder info '%s': %s", folder_info, e)
 
     return None
 
 
-def get_selectable_folders(imap_connection) -> list[str]:
-    """Get list of selectable folders from IMAP server."""
+def get_selectable_folders(imap_connection) -> dict[str, str | None]:
+    """Get the selectable folders from IMAP server, mapped to their hierarchy
+    delimiter."""
     status, folder_list = imap_connection.list()
     if status != "OK":
         raise RuntimeError(f"Failed to list folders: {folder_list}")
 
-    selectable_folders = []
+    selectable_folders = {}
     for folder_info in folder_list:
         if folder_info is None:
             continue
@@ -377,22 +385,32 @@ def get_selectable_folders(imap_connection) -> list[str]:
         raw = (
             folder_info if isinstance(folder_info, bytes) else str(folder_info).encode()
         )
-        folder_name = _parse_imap_folder_info(raw.decode("utf-8", errors="replace"))
-        if folder_name:
-            selectable_folders.append(folder_name)
+        parsed = _parse_imap_folder_info(raw.decode("utf-8", errors="replace"))
+        if parsed:
+            folder_name, delimiter = parsed
+            selectable_folders[folder_name] = delimiter
 
     return selectable_folders
 
 
-def create_folder_mapping(folders: list[str]) -> dict[str, str]:
+def create_folder_mapping(folders: dict[str, str | None]) -> dict[str, str]:
     """Create mapping between technical folder names and display names
     for our internal labels and flags.
+
+    ``folders`` maps each folder to its hierarchy delimiter. That delimiter is
+    up to the server (``.`` on many Dovecot and Courier setups) while labels
+    nest on ``/``, so the display name is rewritten with the latter.
 
     The display name keeps the full folder path: the ``INBOX/`` prefix is
     stripped later by ``_clean_label``, and keeping parents is what tells
     ``Projet 1/Lu`` and ``Projet 2/Lu`` apart.
     """
-    return {folder: decode_imap_utf7(folder) for folder in folders}
+    return {
+        folder: decode_imap_utf7(
+            folder.replace(delimiter, "/") if delimiter else folder
+        )
+        for folder, delimiter in folders.items()
+    }
 
 
 def select_imap_folder(imap_connection, folder: str) -> bool:
@@ -775,8 +793,9 @@ def _run_imap(channel, state) -> tuple[int, int, int]:
             creds["use_ssl"],
         ) as conn,
     ):
-        folders = sorted(get_selectable_folders(conn))
-        mapping = create_folder_mapping(folders)
+        delimiters = get_selectable_folders(conn)
+        folders = sorted(delimiters)
+        mapping = create_folder_mapping(delimiters)
         # Plan every folder up front (UIDVALIDITY check + UID SEARCH above the
         # watermark) so the run knows its TOTAL before delivering the first
         # message — a total that merely trails success+failure would pin the
