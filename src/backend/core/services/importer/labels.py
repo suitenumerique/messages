@@ -25,7 +25,6 @@ IMAP_LABEL_TO_MESSAGE_FLAG = {
     "[Gmail]/Brouillons": "is_draft",
     "DRAFT": "is_draft",
     "Draft": "is_draft",
-    "INBOX.INBOX.Drafts": "is_draft",
     "Sent": "is_sender",
     "Messages envoyés": "is_sender",
     "[Gmail]/Sent Mail": "is_sender",
@@ -33,7 +32,6 @@ IMAP_LABEL_TO_MESSAGE_FLAG = {
     "[Gmail]/Messages envoyés": "is_sender",
     "Sent Mail": "is_sender",
     "Mails envoyés": "is_sender",
-    "INBOX.INBOX.Sent": "is_sender",
     "Archived": "is_archived",
     "Messages archivés": "is_archived",
     "Starred": "_starred",
@@ -44,13 +42,23 @@ IMAP_LABEL_TO_MESSAGE_FLAG = {
     "TRASH": "is_trashed",
     "[Gmail]/Corbeille": "is_trashed",
     "Corbeille": "is_trashed",
-    "INBOX.INBOX.Trash": "is_trashed",
     # TODO: '[Gmail]/Important'
     "OUTBOX": "is_sender",
     "Spam": "is_spam",
     "QUARANTAINE": "is_spam",
-    "INBOX.INBOX.Junk": "is_spam",
 }
+
+# Other names of the spam folder, recognized on the folders of the source only:
+# X-Gmail-Labels always spells it "Spam", so a "Junk" there is a user's label.
+SPAM_FOLDER_NAMES = frozenset(
+    {
+        "[Gmail]/Spam",
+        "Junk",
+        "Junk E-mail",
+        "Junk Email",
+        "Courrier indésirable",
+    }
+)
 
 IMAP_READ_UNREAD_LABELS = {
     "Ouvert": "read",
@@ -70,15 +78,13 @@ IMAP_LABELS_TO_IGNORE = [
     "[Gmail]/Tous les messages",
 ]
 
+# Some servers repeat the prefix (seen on OVH: ``INBOX.INBOX.Junk``).
+INBOX_PREFIX_PATTERN = re.compile(r"^(?:INBOX[/.]\s*)+")
+
 
 def _clean_label(label: str) -> str:
     """Strip whitespace and the ``INBOX/`` / ``INBOX.`` folder prefix."""
-    cleaned_label = label.strip()
-    if cleaned_label.startswith("INBOX/"):
-        cleaned_label = "/".join(cleaned_label.split("/")[1:]).strip()
-    if cleaned_label.startswith("INBOX."):
-        cleaned_label = ".".join(cleaned_label.split(".")[1:]).strip()
-    return cleaned_label
+    return INBOX_PREFIX_PATTERN.sub("", label.strip())
 
 
 def is_plain_label(label: str) -> bool:
@@ -128,14 +134,20 @@ def compute_labels_and_flags(
     ``is_sender`` is True when the message was sent from the mailbox it is
     imported into.
     """
-    # Folder-like names: from the source, and from X-Gmail-Labels
     from_file = imap_labels is None and imap_flags is None
-    header_labels = gmail_labels(parsed_email, ("x-gmail-labels",))
-    all_labels = list(imap_labels or []) + header_labels
     imap_flags = imap_flags or []
 
     message_flags = {}
     labels_to_add = set()
+    # Folder-like names: from the source, and from X-Gmail-Labels
+    all_labels = []
+    for folder in imap_labels or []:
+        if _clean_label(folder) in SPAM_FOLDER_NAMES:
+            message_flags["is_spam"] = True
+        else:
+            all_labels.append(folder)
+    all_labels += gmail_labels(parsed_email, ("x-gmail-labels",))
+
     read_state_from_labels = False
     for original_label in all_labels:
         cleaned_label = _clean_label(original_label)

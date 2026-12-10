@@ -270,6 +270,48 @@ class TestLabelsAndDuplicateMerge:
         assert flags["is_draft"] is True
         assert flags["is_unread"] is False  # drafts are never unread
 
+    @pytest.mark.parametrize(
+        "folder",
+        [
+            "Spam",
+            "[Gmail]/Spam",
+            "Junk",
+            "Junk E-mail",
+            "Junk Email",
+            "Courrier indésirable",
+            "INBOX/Junk",
+            "INBOX.Junk",
+            "INBOX/INBOX/Junk",
+            "INBOX.INBOX.Junk",
+        ],
+    )
+    def test_junk_folders_are_imported_as_spam(self, folder):
+        # pylint: disable-next=import-outside-toplevel
+        from core.services.importer.labels import compute_labels_and_flags
+
+        labels, flags = compute_labels_and_flags({}, [folder], [])
+        assert labels == set()
+        assert flags == {"is_spam": True}
+
+    @pytest.mark.parametrize("from_file", [True, False])
+    @pytest.mark.parametrize(
+        "label",
+        ["[Gmail]/Spam", "Junk", "Junk E-mail", "Junk Email", "Courrier indésirable"],
+    )
+    def test_junk_label_in_the_message_is_not_spam(self, label, from_file):
+        """Gmail spells its spam "Spam" in X-Gmail-Labels: any other spelling
+        there is a label the user created, in Gmail or in Messages."""
+        # pylint: disable-next=import-outside-toplevel
+        from core.services.importer.labels import compute_labels_and_flags
+
+        parsed_email = {
+            "headers": [{"name": "X-Gmail-Labels", "value": f'Inbox, "{label}"'}]
+        }
+        sources = (None, None) if from_file else (["INBOX"], [])
+        labels, flags = compute_labels_and_flags(parsed_email, *sources)
+        assert labels == {label}
+        assert "is_spam" not in flags
+
     def test_duplicate_import_merges_labels_and_flags(self, mailbox, user):
         """Re-importing an existing message (same Message-ID) from another
         source must MERGE its labels/flags onto the existing message instead
