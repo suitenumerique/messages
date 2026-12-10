@@ -27,6 +27,7 @@ from icalendar import Calendar as ICalendar
 from icalendar.parser import Contentlines
 
 from core.mda.addresses import ascii_lower
+from core.services.calendar.answer import merge_answer
 from core.services.calendar.attendees import attendee_key
 from core.services.calendar.ics_rebuild import rebuild_for_storage
 from core.services.calendar.reply import ReplyOutcome, answers_by_key, parse_reply
@@ -814,12 +815,12 @@ class CalDAVService:  # pylint: disable=too-many-instance-attributes
         if attendee_email and attendee_email not in candidates:
             candidates.append(attendee_email)
 
-        # Update PARTSTAT on the input first, then rebuild — the rebuild
-        # preserves ATTENDEE entries (with our updated PARTSTAT) and
-        # drops everything else.
-        if not any(
-            self._update_partstat(cal, candidate, response) for candidate in candidates
-        ):
+        # Set PARTSTAT before the rebuild, so the stored invitation keeps
+        # the answer.
+        identity = next(
+            (c for c in candidates if self._update_partstat(cal, c, response)), None
+        )
+        if identity is None:
             raise CalDAVError(
                 "Mailbox is not an attendee of this event; "
                 "RSVP would not notify the organizer."
@@ -827,11 +828,76 @@ class CalDAVService:  # pylint: disable=too-many-instance-attributes
 
         cal = rebuild_for_storage(cal)
 
-        self._put_event(
-            calendar["id"],
-            cal.to_ical().decode("utf-8"),
-        )
+        self._write_answer(calendar["id"], cal, identity, response)
         return True
+
+    def _write_answer(self, calendar_url, cal, identity, response):
+        """Write an answered event to its copy in the calendar.
+
+        The CalDAV server can put an invitation into the calendar of the
+        attendee, under a name that it chooses. A new event for the answer
+        then makes a second copy. When a copy exists, the answer goes into
+        it, see ``merge_answer``. The write is a conditional update with
+        If-Match. Without a copy, ``cal`` is a new event. Raises
+        ``CalDAVError``, with no write, when the answer cannot go into the
+        copy.
+        """
+        uid = next((str(c.get("UID") or "") for c in cal.walk("VEVENT")), "")
+        copies = self._find_by_uid(calendar_url, uid) if uid else ()
+        for resource_url, etag, stored in copies:
+            # The write needs an ETag for If-Match. Read the copy again when
+            # the lookup gives none.
+            data, version = (stored, etag) if etag else self._get_resource(resource_url)
+            if not data or not version:
+                raise CalDAVError(
+                    "The calendar gives no version of the event. "
+                    "The answer was not saved."
+                )
+            copy = ICalendar.from_ical(data)
+            # The GET of ``<uid>.ics`` does not check the UID.
+            if not self._event_has_uid(copy, uid):
+                continue
+            reason = merge_answer(copy, cal, identity, response)
+            if reason:
+                raise CalDAVError(f"{reason} The answer was not saved.")
+            self._put_resource(resource_url, copy.to_ical().decode("utf-8"), version)
+            return
+        self._create_event(calendar_url, uid, cal.to_ical().decode("utf-8"))
+
+    def _create_event(self, calendar_url, uid, ics_data):
+        """Create the event, usually at ``<uid>.ics``.
+
+        A UID that is not safe in a path gets a random name. The write is
+        conditional, with ``If-None-Match: *``: the server refuses it when
+        the name is in use, for example by an event with another UID.
+        """
+        url = self._event_url(calendar_url, uid) or self._event_url(
+            calendar_url, str(uuid.uuid4())
+        )
+        try:
+            resp = self._request(
+                "PUT",
+                url,
+                data=ics_data.encode("utf-8"),
+                headers={
+                    "Content-Type": "text/calendar; charset=utf-8",
+                    "If-None-Match": "*",
+                },
+            )
+        except CalDAVError as exc:
+            if exc.status_code not in (409, 412):
+                raise
+            raise CalDAVError(
+                "The calendar already has another event with this name or "
+                "UID. The answer was not saved.",
+                status_code=exc.status_code,
+            ) from exc
+        # Redirects are not followed, so a 3xx answer does not prove the write.
+        if not 200 <= resp.status_code < 300:
+            raise CalDAVError(
+                f"PUT {url} failed: HTTP {resp.status_code}",
+                status_code=resp.status_code,
+            )
 
     def apply_reply(
         self, ics_data, attendee_email, organizer_email=None, received_at=None
