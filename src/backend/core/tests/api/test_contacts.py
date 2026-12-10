@@ -14,12 +14,13 @@ from core.mda.inbound import deliver_inbound_message
 from core.mda.inbound_tasks import process_inbound_message_task
 
 
-def written_to(contact):
-    """Send a message from the mailbox of `contact` to it, so it gets suggested."""
+def written_to(contact, is_auto_reply=False):
+    """Send `contact` a message from its mailbox: it gets suggested, unless auto-replied."""
     message = factories.MessageFactory(
         sender=factories.ContactFactory(mailbox=contact.mailbox),
         is_sender=True,
         is_draft=False,
+        is_auto_reply=is_auto_reply,
     )
     factories.MessageRecipientFactory(message=message, contact=contact)
     return contact
@@ -63,6 +64,28 @@ class TestContactViewSet:
 
         assert response.status_code == status.HTTP_200_OK
         assert [c["email"] for c in response.data] == ["written@example.com"]
+
+    def test_list_does_not_suggest_the_addresses_only_auto_replied_to(self):
+        """An auto-reply answers whoever wrote, spammers included."""
+        mailbox = factories.MailboxFactory()
+        user = factories.UserFactory()
+        factories.MailboxAccessFactory(
+            mailbox=mailbox, user=user, role=models.MailboxRoleChoices.EDITOR
+        )
+        friend = factories.ContactFactory(mailbox=mailbox, email="friend@example.com")
+        written_to(friend)
+        written_to(friend, is_auto_reply=True)
+        written_to(
+            factories.ContactFactory(mailbox=mailbox, email="spammer@example.com"),
+            is_auto_reply=True,
+        )
+        client = APIClient()
+        client.force_authenticate(user=user)
+
+        response = client.get(reverse("contacts-list"), {"mailbox_id": str(mailbox.id)})
+
+        assert response.status_code == status.HTTP_200_OK
+        assert [c["email"] for c in response.data] == ["friend@example.com"]
 
     def test_list_contacts_unauthorized(self):
         """Anonymous user cannot access the list of contacts."""
