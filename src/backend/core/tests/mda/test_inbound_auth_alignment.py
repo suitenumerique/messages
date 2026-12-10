@@ -49,7 +49,7 @@ class TestFromIsAuthenticated:
 
     def test_rspamd_dkim_of_another_domain_without_dmarc(self):
         # The From domain has no DMARC policy and another domain signed the
-        # message. The verdict is "verified", but nothing proves the From.
+        # message: an unaligned signature proves nothing about the From.
         config = {"inbound_auth": "rspamd"}
         rspamd = {
             "symbols": {
@@ -58,7 +58,8 @@ class TestFromIsAuthenticated:
             }
         }
         assert (
-            check_inbound_authentication(RAW_EMAIL, self.PARSED, config, rspamd) is None
+            check_inbound_authentication(RAW_EMAIL, self.PARSED, config, rspamd)
+            == "none"
         )
         assert from_is_authenticated(self.PARSED, config, None, rspamd) is False
 
@@ -148,6 +149,14 @@ class TestDmarcChecked:
         assert dmarc_checked(self.PARSED, config) is False
 
     @pytest.mark.parametrize(
+        "mode, expected", [("native", True), ("rspamd", False), ("", False)]
+    )
+    def test_only_the_native_mode_reads_the_native_result(self, mode, expected):
+        config = {"inbound_auth": mode}
+        native = {"dmarc_checked": True}
+        assert dmarc_checked(self.PARSED, config, native=native) is expected
+
+    @pytest.mark.parametrize(
         "symbols, expected",
         [
             ({"DMARC_POLICY_ALLOW": {}}, True),
@@ -171,6 +180,8 @@ class TestDmarcChecked:
             ),
             ({"DMARC_POLICY_SOFTFAIL": {}}, False),
             ({"DMARC_POLICY_REJECT": {}}, True),
+            ({"DMARC_DNSFAIL": {}}, False),
+            ({"DMARC_BAD_POLICY": {}}, False),
             ({"R_DKIM_NA": {}}, False),
         ],
     )
@@ -190,6 +201,16 @@ class TestDmarcChecked:
             is False
         )
         assert dmarc_checked({}, config, arc=None) is False
+
+    @pytest.mark.parametrize("result", ["temperror", "permerror"])
+    def test_an_undecided_result_is_not_a_result(self, result):
+        value = f"mx; dmarc={result}"
+        arc = {**self.ARC, "aar": f"i=2; {value}"}
+        config = {"inbound_auth": "arc", "trusted_arc_sealers": ["relay.example"]}
+        assert dmarc_checked({}, config, arc=arc) is False
+        parsed = {"headers": [{"name": "Authentication-Results", "value": value}]}
+        config = {"inbound_auth": "authentication-results"}
+        assert dmarc_checked(parsed, config) is False
 
     def test_authentication_results_needs_a_trusted_header(self):
         config = {"inbound_auth": "authentication-results"}

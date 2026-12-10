@@ -15,6 +15,7 @@ class _AuthVerdict(StrEnum):
     """Sender-auth verdict of an inbound message. No verdict means verified."""
 
     UNVERIFIED = "none"
+    WEAK = "weak"
     FORGED = "fail"
 
 
@@ -123,13 +124,13 @@ def reply_partstat(ics_text, addr):
 def decide(auth_verdict, apply_unverified):
     """Return ``(should_apply, flag)`` for the sender-auth verdict.
 
-    A ``fail`` verdict never applies. A ``none`` verdict applies only with
-    ``apply_unverified``, with the flag ``unverified``. No verdict means a
-    verified sender.
+    A ``fail`` verdict never applies. A ``none`` or ``weak`` verdict applies
+    only with ``apply_unverified``, with the flag ``unverified``. No verdict
+    means a verified sender.
     """
     if auth_verdict == _AuthVerdict.FORGED:
         return False, None
-    if auth_verdict == _AuthVerdict.UNVERIFIED:
+    if auth_verdict in (_AuthVerdict.UNVERIFIED, _AuthVerdict.WEAK):
         if not apply_unverified:
             return False, None
         return True, ItipReplyFlag.UNVERIFIED

@@ -512,7 +512,7 @@ class MailDomain(BaseModel):
         self,
         selector: str = settings.MESSAGES_DKIM_DEFAULT_SELECTOR,
         algorithm: DKIMAlgorithmChoices = DKIMAlgorithmChoices.RSA,
-        key_size: int = 2048,
+        key_size: int | None = None,
     ) -> "DKIMKey":
         """
         Generate and create a new DKIM key for this domain.
@@ -520,11 +520,14 @@ class MailDomain(BaseModel):
         Args:
             selector: The DKIM selector (e.g., 'default', 'mail')
             algorithm: The signing algorithm
-            key_size: The key size in bits (e.g., 2048, 4096 for RSA)
+            key_size: The key size in bits (e.g., 2048, 4096 for RSA).
+                Defaults to settings.MESSAGES_DKIM_RSA_KEY_SIZE.
 
         Returns:
             The created DKIMKey instance
         """
+        if key_size is None:
+            key_size = settings.MESSAGES_DKIM_RSA_KEY_SIZE
         # Generate private and public keys
         private_key, public_key = _generate_dkim_key(algorithm, key_size=key_size)
         return DKIMKey.objects.create(
@@ -2384,7 +2387,8 @@ class Message(BaseModel):
     # this delivery — NULL in the happy path. Holds only data that is either
     # computed AFTER the bytes are committed (so baking it would fork the blob)
     # or per-recipient (so baking it would break blob dedup). Flat, short keys:
-    #   "auth":       "none" | "fail"   sender-auth verdict (verified ⇒ absent)
+    #   "auth":       "none" | "fail" | "weak"
+    #                                   sender-auth verdict (verified ⇒ absent)
     #   "processing": "fail"            force-delivered past the deferral window
     #   "rcpt_to":    "<addr>"          envelope RCPT TO, only when it diverges
     #                                   from the MIME To/Cc (BCC / alias / catch-all)
@@ -2583,8 +2587,8 @@ class Message(BaseModel):
 
         postmark = self.postmark or {}
         if postmark.get("auth"):
-            # ``sender-auth`` carries the verdict value verbatim ("none"/"fail"),
-            # matching the legacy header.
+            # ``sender-auth`` carries the verdict value verbatim ("none",
+            # "fail", "weak"), matching the legacy header.
             result["sender-auth"] = postmark["auth"]
         if postmark.get("processing"):
             # ``processing-failed`` is a boolean flag; normalise to the legacy

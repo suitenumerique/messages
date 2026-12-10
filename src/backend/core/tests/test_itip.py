@@ -68,6 +68,10 @@ class TestDecide:
     def test_unverified_applied_when_opted_in(self):
         assert itip.decide("none", True) == (True, ItipReplyFlag.UNVERIFIED)
 
+    def test_weak_key_is_no_better_than_unverified(self):
+        assert itip.decide("weak", False) == (False, None)
+        assert itip.decide("weak", True) == (True, ItipReplyFlag.UNVERIFIED)
+
 
 class TestReplyPartstat:
     def test_returns_own_partstat(self):

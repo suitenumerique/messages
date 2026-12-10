@@ -192,6 +192,28 @@ def test_save_recipient_status_reraises_when_row_still_exists(sendable_message):
         outbound._save_recipient_status(recipient, ["delivery_status"])
 
 
+def test_save_recipient_status_retries_once(sendable_message):
+    """A transient failure (a deadlock) is written on the second try, so the
+    delivered recipient is not left NULL for the retry task to send again."""
+    recipient = sendable_message.recipients.get()
+    recipient.delivery_status = enums.MessageDeliveryStatusChoices.SENT_EXTERNAL
+    real_save = models.MessageRecipient.save
+    attempts = []
+
+    def deadlock_once(instance, *args, **kwargs):
+        attempts.append(1)
+        if len(attempts) == 1:
+            raise DatabaseError("deadlock")
+        return real_save(instance, *args, **kwargs)
+
+    with patch.object(models.MessageRecipient, "save", deadlock_once):
+        outbound._save_recipient_status(recipient, ["delivery_status"])
+
+    assert len(attempts) == 2
+    recipient.refresh_from_db()
+    assert recipient.delivery_status == enums.MessageDeliveryStatusChoices.SENT_EXTERNAL
+
+
 @patch("core.mda.outbound.send_smtp_mail")
 def test_transient_db_error_is_not_mistaken_for_vanished_row(
     mock_smtp_send, sendable_message, relay_settings

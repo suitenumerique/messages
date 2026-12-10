@@ -37,6 +37,7 @@ const ThreadMessageHeader = ({
     const senderAuth = message.stmsg_headers?.['sender-auth'];
     const isUnverifiedSender = senderAuth === 'none';
     const isForgedSender = senderAuth === 'fail';
+    const isWeakSender = senderAuth === 'weak';
 
     const isUserSender = useMemo(() => {
         if (!message.is_sender) return false;
@@ -144,7 +145,7 @@ const ThreadMessageHeader = ({
                                     contact={message.sender}
                                     isUser={isUserSender}
                                     senderUserName={senderUserName}
-                                    status={isForgedSender ? 'forged' : isUnverifiedSender ? 'unverified' : undefined}
+                                    status={isForgedSender ? 'forged' : isWeakSender ? 'weak' : isUnverifiedSender ? 'unverified' : undefined}
                                     displayOnlyFullName={isFolded}
                                 />
                             </div>

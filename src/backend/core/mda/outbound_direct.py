@@ -12,39 +12,71 @@ from urllib.parse import urlparse
 
 from django.conf import settings
 
-import dns.resolver
-
 from core.mda.addresses import normalize_domain, split_address
 from core.mda.smtp import SmtpProxy, send_smtp_mail
+from core.services.dns.resolver import (
+    DNSSECError,
+    DNSSECMaterialUnavailableError,
+    InvalidNameError,
+    NoAnswerError,
+    NXDOMAINError,
+    ResolutionTimeoutError,
+    ServfailError,
+    resolve_answer,
+)
 from core.services.ssrf import SSRFValidationError, assert_public_ip
 
 logger = logging.getLogger(__name__)
 
 
+class RecipientDomainError(Exception):
+    """The recipient domain takes no mail, settled by DNS: retrying cannot help."""
+
+
 def resolve_mx_records(domain: str) -> List[Tuple[int, str]]:
     """
     Resolve MX records for a domain, returning a list of (priority, hostname) tuples, sorted by priority.
-    Falls back to A record if no MX is found.
+    Falls back to A record if no MX is found. An empty list means the lookup
+    did not complete, to retry.
+
+    Raises:
+        RecipientDomainError: the domain does not exist, cannot be a DNS
+            name, or publishes a null MX (RFC 7505).
     """
     try:
-        answers = dns.resolver.resolve(domain, "MX", lifetime=10)
+        answer = resolve_answer(domain, "MX")
         mx_records = sorted(
-            [(r.preference, str(r.exchange).rstrip(".")) for r in answers],
+            [(r.preference, str(r.exchange).rstrip(".")) for r in answer.rrset],
             key=lambda x: x[0],
         )
+        if len(mx_records) == 1 and not mx_records[0][1]:
+            raise RecipientDomainError(f"Domain {domain} accepts no mail (null MX)")
         if mx_records:
             return mx_records
-    except dns.resolver.NoAnswer:
+    except RecipientDomainError:
+        raise
+    except NoAnswerError:
         logger.warning("No MX records for %s, falling back to A record.", domain)
 
         # Fallback to A record
         return [(10, domain)]
-    except dns.resolver.NoNameservers:
+    except ServfailError:
         logger.warning("Domain %s has no nameservers", domain)
-    except (dns.resolver.NXDOMAIN, dns.resolver.YXDOMAIN):
+    except (NXDOMAINError, InvalidNameError) as exc:
+        # Settled, and RFC 5321 5.1 says to report it as an error.
         logger.warning("Domain %s does not exist or is too long", domain)
-    except dns.resolver.LifetimeTimeout:
+        raise RecipientDomainError(f"Domain {domain} does not exist") from exc
+    except ResolutionTimeoutError:
         logger.warning("DNS resolution timeout for %s", domain)
+    except DNSSECMaterialUnavailableError:
+        # A DNSKEY or DS could not be fetched, so no verdict was reached:
+        # transient (a lame nameserver), not tampering.
+        logger.warning("Could not retrieve DNSSEC material for MX of %s", domain)
+    except DNSSECError:
+        # Bogus signatures on a signed zone (recursive backend only). Nothing
+        # in that answer can be trusted to name a mail server, so leave the
+        # recipients for retry rather than dial what it points at.
+        logger.error("DNSSEC validation failed for MX of %s, refusing to send", domain)
     except Exception as e:  # pylint: disable=broad-exception-caught
         logger.error("Error resolving MX for %s: %s", domain, e)
 
@@ -65,9 +97,7 @@ def resolve_hostname_ip(hostname: str) -> Optional[str]:
     IP returned here, there is no DNS-rebinding window between check and dial.
     """
     try:
-        answers = dns.resolver.resolve(hostname, "A", lifetime=10)
-        for r in answers:
-            ip_str = str(r)
+        for ip_str in resolve_answer(hostname, "A").records:
             try:
                 assert_public_ip(ip_str, hostname)
             except SSRFValidationError as e:
@@ -96,12 +126,18 @@ def group_recipients_by_mx(recipients: List[str]) -> Dict[str, Dict[str, Any]]:
             continue
         domain = normalize_domain(parts[1])
         if domain not in domain_map:
+            mx_records, error = [], None
+            # No lookup for an address literal: see send_message_via_mx.
+            if not domain.startswith("["):
+                try:
+                    mx_records = resolve_mx_records(domain)
+                except RecipientDomainError as exc:
+                    error = str(exc)
             domain_map[domain] = {
-                # No lookup for an address literal: see send_message_via_mx.
-                "mx_records": []
-                if domain.startswith("[")
-                else resolve_mx_records(domain),
+                "mx_records": mx_records,
                 "recipients": set(),
+                # Set when the domain settledly takes no mail.
+                "error": error,
             }
         domain_map[domain]["recipients"].add(email)
     return domain_map
@@ -154,6 +190,15 @@ def send_message_via_mx(envelope_from, recipient_emails, mime_data) -> Dict[str,
                 final_statuses[email] = {
                     "delivered": False,
                     "error": "Address literals are not supported",
+                    "retry": False,
+                }
+            continue
+
+        if domain_info.get("error"):
+            for email in domain_info["recipients"]:
+                final_statuses[email] = {
+                    "delivered": False,
+                    "error": domain_info["error"],
                     "retry": False,
                 }
             continue

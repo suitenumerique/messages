@@ -453,7 +453,7 @@ class MailHelper {
      */
     static getSuspiciousReplyToAddresses(message: Pick<Message, "sender" | "reply_to" | "stmsg_headers">): EmailAddress[] {
         const senderAuth = message.stmsg_headers?.["sender-auth"];
-        if (senderAuth !== "none" && senderAuth !== "fail") return [];
+        if (senderAuth !== "none" && senderAuth !== "fail" && senderAuth !== "weak") return [];
         return message.reply_to.filter(({ email }) => !this.isSameAddress(email, message.sender.email));
     }
 

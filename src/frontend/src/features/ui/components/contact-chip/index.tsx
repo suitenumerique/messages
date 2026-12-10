@@ -15,7 +15,7 @@ export type ContactChipDeliveryStatus = {
     timestamp: string | null;
     message: string | null;
 }
-type ContactChipSenderStatus = 'unverified' | 'forged';
+type ContactChipSenderStatus = 'unverified' | 'weak' | 'forged';
 
 export type ContactChipDeliveryAction = {
     label: string;
@@ -43,7 +43,7 @@ export const ContactChip = ({ contact, status, displayOnlyEmail = false, display
     const chipContent = (
         <div className={clsx(["contact-chip", className])} {...props}>
             <button type="button" ref={popoverTriggerRef} className="contact-chip__content" onClick={() => setIsPopoverOpen(open => !open)}>
-                {status === 'unverified' && (
+                {(status === 'unverified' || status === 'weak') && (
                     <Icon name="warning" type={IconType.OUTLINED} size={IconSize.SMALL} className="contact-chip__icon contact-chip__icon--warning" />
                 )}
                 {status === 'forged' && (
@@ -85,6 +85,13 @@ export const ContactChip = ({ contact, status, displayOnlyEmail = false, display
     if (status === 'unverified') {
         return (
             <Tooltip content={t("This contact's identity could not be verified. Proceed with caution.")}>
+                {chipContent}
+            </Tooltip>
+        );
+    }
+    if (status === 'weak') {
+        return (
+            <Tooltip content={t("The sender's domain uses a signing key too weak to prove this message comes from it. Proceed with caution.")}>
                 {chipContent}
             </Tooltip>
         );
