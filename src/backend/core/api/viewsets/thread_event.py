@@ -40,13 +40,13 @@ class ThreadEventViewSet(
     def get_permissions(self):
         """Route write actions through the type-aware permission class.
 
-        Reads (``list``, ``retrieve``) and the personal ``read_mention``
-        acknowledgement only need read access on the thread. Writes are
+        Reads (``list``, ``retrieve``) and the personal ``read_mention`` /
+        ``read`` acknowledgements only need read access on the thread. Writes are
         gated by :class:`HasThreadEventWriteAccess`, which relaxes the
         ThreadAccess role for ``im`` (comment) events while keeping the
         stricter full-edit-rights rule for every other event type.
         """
-        if self.action in ["list", "retrieve", "read_mention"]:
+        if self.action in ["list", "retrieve", "read_mention", "read"]:
             return [permissions.IsAuthenticated(), permissions.IsAllowedToAccess()]
 
         return [permissions.HasThreadEventWriteAccess()]
@@ -61,17 +61,20 @@ class ThreadEventViewSet(
             thread_id=thread_id
         ).select_related("author", "channel", "message")
 
-        # Annotate with unread mention status for the current user
+        # Annotate with unread mention / comment status for the current user
         if self.request.user.is_authenticated:
+            unread_user_events = models.UserEvent.objects.filter(
+                thread_event=OuterRef("pk"),
+                user=self.request.user,
+                read_at__isnull=True,
+            )
             queryset = queryset.annotate(
                 _has_unread_mention=Exists(
-                    models.UserEvent.objects.filter(
-                        thread_event=OuterRef("pk"),
-                        user=self.request.user,
-                        type=enums.UserEventTypeChoices.MENTION,
-                        read_at__isnull=True,
-                    )
-                )
+                    unread_user_events.filter(type=enums.UserEventTypeChoices.MENTION)
+                ),
+                _has_unread_im=Exists(
+                    unread_user_events.filter(type=enums.UserEventTypeChoices.IM)
+                ),
             )
 
         return queryset.order_by("created_at")
@@ -112,14 +115,35 @@ class ThreadEventViewSet(
         ).update(read_at=timezone.now())
         return Response(status=status.HTTP_204_NO_CONTENT)
 
+    @extend_schema(
+        request=None,
+        responses={
+            204: OpenApiResponse(description="No response body"),
+            404: OpenApiResponse(description="Thread event not found"),
+        },
+    )
+    @action(detail=True, methods=["patch"], url_path="read")
+    def read(self, request, **kwargs):
+        """Mark the current user's unread MENTION and IM on this ThreadEvent as read.
+
+        Supersedes ``read-mention`` (kept for already-deployed clients): one
+        call acknowledges both the mention and the unread comment. Returns
+        204 even when nothing was unread (idempotent).
+        """
+        thread_event = self.get_object()
+        thread_events_service.mark_thread_event_read(
+            user=request.user, thread_event=thread_event
+        )
+        return Response(status=status.HTTP_204_NO_CONTENT)
+
     @transaction.atomic
     def create(self, request, *args, **kwargs):
         """Create a ThreadEvent.
 
         For ASSIGN/UNASSIGN, delegates to the service layer which owns the
         idempotence rules, edit-rights validation and the undo window.
-        For IM, persists the event via the serializer and then re-syncs
-        MENTION rows.
+        For IM, persists the event via the serializer, re-syncs MENTION
+        rows and creates the per-reader unread IM rows.
 
         Returns 204 when the service decides nothing was new (every
         assignee already assigned, full UNASSIGN absorbed by undo, …).
@@ -160,6 +184,7 @@ class ThreadEventViewSet(
         # then sync MENTION rows when applicable.
         thread_event = serializer.save(thread=thread, author=request.user)
         thread_events_service.sync_im_mentions(thread_event=thread_event)
+        thread_events_service.notify_im_readers(thread_event=thread_event)
         headers = self.get_success_headers(serializer.data)
         return Response(
             serializer.data, status=status.HTTP_201_CREATED, headers=headers

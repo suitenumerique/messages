@@ -47,7 +47,7 @@ vi.mock("@/features/ui/components/icon", () => ({
 import { ContextMenuProvider } from "@gouvfr-lasuite/ui-components";
 import { CunninghamProvider } from "@gouvfr-lasuite/ui-components";
 import { setSelectedFilters } from "../hooks/use-selected-filters";
-import { DEFAULT_SELECTED_FILTERS } from "../hooks/use-thread-panel-filters";
+import { DEFAULT_SELECTED_FILTERS, THREAD_PANEL_FILTER_PARAMS } from "../hooks/use-thread-panel-filters";
 import { THREAD_SELECTED_FILTERS_KEY } from "@/features/config/constants";
 import { isNativePlatform } from "@/features/native/platform";
 import { ThreadPanelFilter } from "./thread-panel-filter";
@@ -217,13 +217,13 @@ describe("ThreadPanelFilter", () => {
         act(() => {
             vi.advanceTimersByTime(500);
         });
-        expect(menuItems()).toHaveLength(4);
+        expect(menuItems()).toHaveLength(THREAD_PANEL_FILTER_PARAMS.length);
 
         const late = nativeContextMenu(filterButton());
         expect(late.defaultPrevented).toBe(true);
-        expect(menuItems()).toHaveLength(4);
+        expect(menuItems()).toHaveLength(THREAD_PANEL_FILTER_PARAMS.length);
         touch("touchend");
-        expect(menuItems()).toHaveLength(4);
+        expect(menuItems()).toHaveLength(THREAD_PANEL_FILTER_PARAMS.length);
 
         // Only the trigger is shielded: a right-click anywhere else still
         // closes the menu, as the provider intends.

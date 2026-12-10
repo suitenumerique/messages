@@ -60,6 +60,10 @@ export type ThreadsListParams = {
    */
   has_unread?: number;
   /**
+   * Filter threads with internal comments the current user has not seen yet (1=true, 0=false).
+   */
+  has_unread_im?: number;
+  /**
    * Filter threads with unread mentions for the current user (1=true, 0=false).
    */
   has_unread_mention?: number;

@@ -34,13 +34,14 @@ COLUMN_STATS_FIELDS = frozenset(
 ANNOTATED_STATS_FIELDS = {
     "has_starred": "_has_starred",
     "has_unread_mention": "_has_unread_mention",
+    "has_unread_im": "_has_unread_im",
     "has_mention": "_has_mention",
     "has_assigned_to_me": "_has_assigned_to_me",
     "has_unassigned": "_has_unassigned",
 }
 
 # Annotated fields whose ``_unread`` variant is either already exposed
-# (``has_unread_mention``) or meaningless.
+# (``has_unread_mention``, ``has_unread_im``) or meaningless.
 NO_UNREAD_VARIANT_FIELDS = frozenset(ANNOTATED_STATS_FIELDS) - {"has_starred"}
 
 SPECIAL_STATS_FIELDS = frozenset({"all", "all_unread"})
@@ -81,6 +82,9 @@ def thread_state_annotations(user, mailbox_id):
             user_events.filter(
                 type=enums.UserEventTypeChoices.MENTION, read_at__isnull=True
             )
+        ),
+        "_has_unread_im": Exists(
+            user_events.filter(type=enums.UserEventTypeChoices.IM, read_at__isnull=True)
         ),
         "_has_mention": Exists(
             user_events.filter(type=enums.UserEventTypeChoices.MENTION)

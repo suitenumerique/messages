@@ -24,6 +24,7 @@ export type Thread = {
   readonly active_messages_count: number;
   readonly has_unread: boolean;
   readonly has_unread_mention: boolean;
+  readonly has_unread_im: boolean;
   readonly has_trashed: boolean;
   /** Whether all messages in the thread are trashed */
   readonly is_trashed: boolean;

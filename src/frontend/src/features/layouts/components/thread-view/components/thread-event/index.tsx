@@ -120,7 +120,7 @@ type ThreadEventProps = {
      * Receives the bubble element — the observer needs a target with a real
      * bounding box to reliably report intersections.
      */
-    mentionRef?: (el: HTMLDivElement | null) => void;
+    unreadRef?: (el: HTMLDivElement | null) => void;
     /**
      * True when this event OR any subsequent event condensed with it carries
      * an unread mention for the current user. Drives the badge shown in the
@@ -148,7 +148,7 @@ export const isCondensed = (event: ThreadEventType, previousEvent?: ThreadEventT
  * Consecutive IMs from the same author within 2 minutes are condensed (no header).
  * For other types: renders a minimal card with type badge and data.
  */
-export const ThreadEvent = ({ event, isCondensed = false, onEdit, onDelete, mentionRef, hasUnreadMention = false }: ThreadEventProps) => {
+export const ThreadEvent = ({ event, isCondensed = false, onEdit, onDelete, unreadRef, hasUnreadMention = false }: ThreadEventProps) => {
     const { t, i18n } = useTranslation();
     const { user } = useAuth();
     const modals = useModals();
@@ -236,10 +236,11 @@ export const ThreadEvent = ({ event, isCondensed = false, onEdit, onDelete, ment
                     ref={(el) => {
                         // Combined ref: keeps the local bubbleRef (used for
                         // click-outside detection) and the parent-provided
-                        // mentionRef (used by the IntersectionObserver that
-                        // acknowledges unread mentions on scroll) in sync.
+                        // unreadRef (used by the IntersectionObserver that
+                        // acknowledges unread comments and mentions on
+                        // scroll) in sync.
                         bubbleRef.current = el;
-                        mentionRef?.(el);
+                        unreadRef?.(el);
                     }}
                     className={`thread-event__bubble${showActions ? " thread-event__bubble--actions-visible" : ""}`}
                     style={bubbleStyle}

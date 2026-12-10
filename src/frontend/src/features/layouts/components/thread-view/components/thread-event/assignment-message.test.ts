@@ -37,6 +37,7 @@ const makeEvent = (
       : authorId === null ? null : `User ${authorId}`,
   data: { assignees },
   has_unread_mention: false,
+  has_unread_im: false,
   is_editable: false,
   created_at: '2026-01-01T10:00:00Z',
   updated_at: '2026-01-01T10:00:00Z',

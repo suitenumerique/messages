@@ -446,6 +446,71 @@ def sync_im_mentions(*, thread_event):
     _sync_user_event_mentions(thread_event, thread_event.thread, mentions_data)
 
 
+def notify_im_readers(*, thread_event):
+    """Create an unread ``UserEvent IM`` row for every reader of a new IM.
+
+    Every user who can read the thread (any ThreadAccess, any mailbox role)
+    gets one, except the author: a comment you wrote is never unread for you.
+    Mentioned users get one as well, on top of their MENTION row — the IM
+    row drives the per-user "unread comment" state, the MENTION row the
+    "mentioned" one.
+
+    Called once, on create only: editing a comment does not make it unread
+    again. Rows created here are deleted with the ThreadEvent (CASCADE).
+    """
+    if thread_event.type != enums.ThreadEventTypeChoices.IM:
+        return []
+
+    # Start from MailboxAccess (one row per user and mailbox) rather than
+    # ThreadAccess: excluding the author through the multi-valued
+    # ``mailbox__accesses`` join would drop the whole mailbox, and with it
+    # the author's colleagues on that shared mailbox.
+    reader_ids = (
+        models.MailboxAccess.objects.filter(
+            mailbox__thread_accesses__thread_id=thread_event.thread_id
+        )
+        .values_list("user_id", flat=True)
+        .distinct()
+    )
+    if thread_event.author_id:
+        reader_ids = reader_ids.exclude(user_id=thread_event.author_id)
+
+    user_events = [
+        models.UserEvent(
+            user_id=user_id,
+            thread_id=thread_event.thread_id,
+            thread_event=thread_event,
+            type=enums.UserEventTypeChoices.IM,
+        )
+        for user_id in reader_ids
+    ]
+    # ignore_conflicts=True absorbs the (user, thread_event, type) unique
+    # constraint should the same event ever be notified twice.
+    models.UserEvent.objects.bulk_create(user_events, ignore_conflicts=True)
+    logger.info(
+        "Created %d UserEvent IM(s) for ThreadEvent %s",
+        len(user_events),
+        thread_event.id,
+    )
+    return user_events
+
+
+def mark_thread_event_read(*, user, thread_event):
+    """Mark ``user``'s unread MENTION and IM rows on ``thread_event`` as read.
+
+    Returns the number of rows updated. Idempotent.
+    """
+    return models.UserEvent.objects.filter(
+        user=user,
+        thread_event=thread_event,
+        type__in=[
+            enums.UserEventTypeChoices.MENTION,
+            enums.UserEventTypeChoices.IM,
+        ],
+        read_at__isnull=True,
+    ).update(read_at=timezone.now())
+
+
 # ---------------------------------------------------------------------------
 # Public service API — access cleanup
 # ---------------------------------------------------------------------------

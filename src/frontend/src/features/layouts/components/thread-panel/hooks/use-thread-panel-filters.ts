@@ -4,6 +4,7 @@ import { useSafeRouterPush } from "@/hooks/use-safe-router-push";
 
 export const THREAD_PANEL_FILTER_PARAMS = [
   "has_unread",
+  "has_unread_im",
   "has_starred",
   "has_mention",
   "has_assigned_to_me",
