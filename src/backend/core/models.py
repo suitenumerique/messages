@@ -2327,6 +2327,12 @@ class Message(BaseModel):
     is_spam = models.BooleanField("is spam", default=False)
     is_archived = models.BooleanField("is archived", default=False)
     has_attachments = models.BooleanField("has attachments", default=False)
+    is_auto_reply = models.BooleanField(
+        "is auto reply",
+        default=False,
+        db_default=False,
+        help_text="Sent by the mailbox's auto-reply, not written by a person.",
+    )
 
     trashed_at = models.DateTimeField("trashed at", null=True, blank=True)
     sent_at = models.DateTimeField("sent at", null=True, blank=True)

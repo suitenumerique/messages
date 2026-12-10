@@ -30,9 +30,10 @@ export const useMessageStateBanners = (message: Message): ThreadMessageBannerIte
     // failed repeatedly, so the message was force-delivered without it once
     // the inbound deferral window expired.
     const processingFailed = Boolean(message.stmsg_headers?.['processing-failed']);
-    // Spam scanning flagged the message as probable spam but below the Junk
-    // threshold, so it was delivered to the inbox with a graded marker
-    // ('possible' < 'likely').
+    // Spam scanning flagged the message as probable spam but delivered it to
+    // the inbox with a graded marker ('possible' < 'likely'): it scored below
+    // the Junk threshold, or a spam rule keeps its sender out of Junk (e.g. a
+    // known correspondent).
     const suspectedSpam = message.stmsg_headers?.['spam'];
 
     const banners: ThreadMessageBannerItem[] = [];

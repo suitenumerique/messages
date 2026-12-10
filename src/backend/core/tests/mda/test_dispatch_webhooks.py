@@ -3217,6 +3217,8 @@ class TestPipelineWebhookReplyDraft:
             parent=inbound,
         ).first()
         assert draft is not None
+        # A person sends the draft: it is no auto-reply.
+        assert draft.is_auto_reply is False
         # Draft is attributed to the firing webhook channel.
         assert draft.channel_id == channel.id
         # Subject auto-prefixed with Re:
