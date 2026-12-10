@@ -785,6 +785,7 @@ class TestRunImap:
         [
             "Archive.Label.Sous Label",
             "INBOX.Archive.Label.Sous Label",
+            "INBOX.INBOX.Archive.Label.Sous Label",
         ],
     )
     def test_folder_hierarchy_becomes_nested_labels(self, mailbox, user, folder):
@@ -800,6 +801,32 @@ class TestRunImap:
         assert [label.name for label in message.thread.labels.all()] == [
             "Archive/Label/Sous Label"
         ]
+
+    @pytest.mark.parametrize("prefix", ["", "INBOX.", "INBOX.INBOX."])
+    @pytest.mark.parametrize(
+        ("name", "flag"),
+        [
+            ("Drafts", "is_draft"),
+            ("Sent", "is_sender"),
+            ("Trash", "is_trashed"),
+            ("Junk", "is_spam"),
+        ],
+    )
+    def test_special_folder_sets_the_message_flag(
+        self, mailbox, user, prefix, name, flag
+    ):
+        """Special folders are recognized wherever the server roots them, and
+        leave no label behind."""
+        message = self._import_dotted_folder(
+            _imap_channel(mailbox, user), f"{prefix}{name}"
+        )
+
+        assert {
+            field
+            for field in ("is_draft", "is_sender", "is_trashed", "is_spam")
+            if getattr(message, field)
+        } == {flag}
+        assert not mailbox.labels.exists()
 
     def test_transient_fetch_failure_does_not_advance_watermark(self, mailbox, user):
         """A fetch that raises must leave the watermark below the failed UID (so
