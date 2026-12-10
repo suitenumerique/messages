@@ -63,7 +63,7 @@ The last two rows are the reason `MDAResult.payload` is normalised to a dict and
 
 Each MTA → MDA call is an HTTP `POST` carrying:
 
-- **Body**: for `check/`, an `application/json` document `{"addresses": [...]}`. For `deliver/`, one of two forms, which the MDA tells apart by Content-Type:
+- **Body**: for `check/`, an `application/json` document `{"addresses": [...]}`, plus what is known of the SMTP session at RCPT time: `sender`, `client_address`, `client_helo`, and from the milter `client_hostname`. Each of these may be `null`, and an MDA that predates them ignores them. The MDA keeps them only for the refused recipients it lists in the domain admin panel. For `deliver/`, one of two forms, which the MDA tells apart by Content-Type:
   - pymta sends `application/vnd.stmsg.mta-delivery`: the envelope (`sender`, `original_recipients`, `client_address`, `client_port`, `client_helo`, `size`, and how the message arrived: `protocol`, `tls_version`, `tls_cipher`, `server_name`) as one line of JSON, a newline, then the full RFC 5322 message.
   - the Postfix milter sends `message/rfc822`: the message alone, with the same envelope fields as JWT claims. An HTTP header caps that form (gunicorn refuses one over 8190 bytes, which about 100 recipients exceed), which is why pymta moved the envelope into the body.
 - **Authorization**: `Bearer <jwt>` where the JWT is signed HS256 with `env.MDA_API_SECRET` and carries:

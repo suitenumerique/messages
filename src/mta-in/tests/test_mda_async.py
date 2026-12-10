@@ -530,6 +530,37 @@ async def test_the_session_id_travels_as_a_signed_claim():
 
 
 @pytest.mark.asyncio
+async def test_a_check_carries_the_smtp_context_in_its_signed_body():
+    """For the refused recipients the MDA lists to domain admins."""
+    client, _ = _new_client()
+    stub = _StubAsyncClient([_resp(200), _resp(200)])
+    client._client = stub
+
+    await client.check_recipient(
+        "a@example.com",
+        sender="s@example.com",
+        client_address="192.0.2.1",
+        client_helo="mx.example.net",
+    )
+    assert json.loads(stub.bodies[0]) == {
+        "addresses": ["a@example.com"],
+        "sender": "s@example.com",
+        "client_address": "192.0.2.1",
+        "client_helo": "mx.example.net",
+    }
+    assert _claims_of(stub, client)["body_hash"] == hashlib.sha256(stub.bodies[0]).hexdigest()
+
+    # Every context field is optional.
+    await client.check_recipient("a@example.com")
+    assert json.loads(stub.bodies[1]) == {
+        "addresses": ["a@example.com"],
+        "sender": None,
+        "client_address": None,
+        "client_helo": None,
+    }
+
+
+@pytest.mark.asyncio
 async def test_no_session_means_no_claim():
     """Rather than a null one, which reads as an id the MDA could log."""
     client, _ = _new_client()

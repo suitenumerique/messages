@@ -44,6 +44,7 @@ class DeliveryMilter(Milter.Base):
         self.client_addr = hostaddr[0] if hostaddr else None
         self.client_port = str(hostaddr[1]) if hostaddr and len(hostaddr) > 1 else None
         self.client_hostname = IPname or None
+        self.client_helo = None
 
         return Milter.CONTINUE
 
@@ -63,10 +64,19 @@ class DeliveryMilter(Milter.Base):
 
         try:
             # Check if recipient exists via MDA API
+            # The SMTP context is kept by the MDA for the refused recipients
+            # it lists to domain admins.
+            check = {
+                "addresses": [clean_to],
+                "sender": self.mailfrom,
+                "client_address": self.client_addr,
+                "client_hostname": self.client_hostname,
+                "client_helo": self.client_helo,
+            }
             status_code, response = mda_api_call(
                 "inbound/mta/check/",
                 "application/json",
-                json.dumps({"addresses": [clean_to]}, separators=(",", ":")).encode("utf-8"),
+                json.dumps(check, separators=(",", ":")).encode("utf-8"),
                 {},
             )
 

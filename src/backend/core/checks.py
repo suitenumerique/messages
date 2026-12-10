@@ -28,6 +28,8 @@ from core.services.tiered_storage import (
 _ZSTD_MIN_LEVEL = -7
 _ZSTD_MAX_LEVEL = 22
 
+MAX_REFUSED_RECIPIENTS_RETENTION_DAYS = 366
+
 
 @register()
 def check_blob_compression_config(app_configs, **kwargs):
@@ -137,6 +139,21 @@ def check_blob_encryption_config(app_configs, **kwargs):
         )
 
     return errors
+
+
+@register()
+def check_refused_recipients_retention(app_configs, **kwargs):
+    """Every refused recipient check prunes up to this many days."""
+    days = settings.MESSAGES_REFUSED_RECIPIENTS_RETENTION_DAYS
+    if days > MAX_REFUSED_RECIPIENTS_RETENTION_DAYS:
+        return [
+            Error(
+                f"MESSAGES_REFUSED_RECIPIENTS_RETENTION_DAYS={days} is above "
+                f"{MAX_REFUSED_RECIPIENTS_RETENTION_DAYS}.",
+                id="core.E006",
+            )
+        ]
+    return []
 
 
 @register()

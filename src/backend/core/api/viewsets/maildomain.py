@@ -33,6 +33,7 @@ from core.api.filters import mailbox_search_filter
 from core.api.viewsets.message_template import BODIES_PARAMETER
 from core.api.viewsets.mixins import MessageTemplateResponseMixin
 from core.enums import MailDomainAbilities, MessageTemplateTypeChoices
+from core.services import refused_recipients as refused_recipients_store
 from core.services.dns.check import check_dns_records, invalidate_spf_check_cache
 from core.services.exporter.tasks import export_mailbox_task
 from core.services.identity import keycloak as keycloak_service
@@ -184,6 +185,26 @@ class AdminMailDomainViewSet(
             {
                 "domain": maildomain.name,
                 "records": check_results,
+            }
+        )
+
+    @extend_schema(
+        description=(
+            "Addresses of the domain refused at RCPT time for lack of a mailbox, "
+            "most recently refused first."
+        ),
+        responses={200: core_serializers.RefusedRecipientsResponseSerializer},
+    )
+    @action(detail=True, methods=["get"], url_path="refused-recipients")
+    def refused_recipients(self, request, maildomain_pk=None):
+        """List the recipients of the domain recently refused by the MTA."""
+        maildomain = get_object_or_404(self.get_queryset(), pk=maildomain_pk)
+        return Response(
+            {
+                "enabled": refused_recipients_store.is_enabled(),
+                "retention_days": settings.MESSAGES_REFUSED_RECIPIENTS_RETENTION_DAYS,
+                "max_entries": settings.MESSAGES_REFUSED_RECIPIENTS_MAX_PER_DOMAIN,
+                "results": refused_recipients_store.list_refused_recipients(maildomain),
             }
         )
 

@@ -23,6 +23,7 @@ from core.checks import (
     _ZSTD_MIN_LEVEL,
     check_blob_compression_config,
     check_blob_encryption_config,
+    check_refused_recipients_retention,
 )
 from core.utils import JSONValue
 
@@ -190,6 +191,23 @@ def test_check_compression_legacy_env_yields_W001(monkeypatch):
     monkeypatch.setenv("MESSAGES_BLOB_ZSTD_LEVEL", "5")
     issues = check_blob_compression_config(None)
     assert "core.W001" in _ids(issues)
+
+
+# --------------------------------------------------------------------
+# check_refused_recipients_retention
+# --------------------------------------------------------------------
+
+
+@override_settings(MESSAGES_REFUSED_RECIPIENTS_RETENTION_DAYS=366)
+def test_check_refused_recipients_retention_of_a_year_passes():
+    """366 days is the most allowed."""
+    assert not check_refused_recipients_retention(None)
+
+
+@override_settings(MESSAGES_REFUSED_RECIPIENTS_RETENTION_DAYS=367)
+def test_check_refused_recipients_retention_above_a_year_yields_E006():
+    """Each refused recipient check would prune that many days."""
+    assert _ids(check_refused_recipients_retention(None)) == {"core.E006"}
 
 
 # --------------------------------------------------------------------

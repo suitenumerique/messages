@@ -34,6 +34,7 @@ function AdminLayoutContent({
     dns: t("DNS"),
     signatures: t("Signatures"),
     imports: t("Imports"),
+    "refused-recipients": t("Refused recipients"),
   };
   const domainName = selectedMailDomain?.name || selectedMailDomain?.id;
 
@@ -101,6 +102,7 @@ function AdminLayoutContent({
         to: "/domain/$maildomainId/imports" as const,
         icon: "move_to_inbox",
     }] : []),
+    { id: "refused-recipients", label: t("Refused recipients"), to: "/domain/$maildomainId/refused-recipients" as const, icon: "unsubscribe" },
   ] : [];
 
   if (!canViewDomainAdmin) {
