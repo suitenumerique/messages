@@ -5,10 +5,9 @@ from dataclasses import dataclass
 from datetime import date, datetime
 from enum import StrEnum
 
-from icalendar.error import BrokenCalendarProperty
-
 from core.services.calendar.attendees import attendee_key, attendees_of, partstat_of
 from core.services.calendar.recurrence import (
+    date_value,
     has_rdate_period,
     occurrence_override,
     recurrence_key,
@@ -72,18 +71,6 @@ class Reply:
     answers: tuple[Answer, ...]
     received_at: float | None = None
     organizer: str = ""
-
-
-def _date_value(prop):
-    """Return the date or date-time of a property, or None when it has none.
-
-    A value that does not parse gives None too.
-    """
-    try:
-        value = getattr(prop, "dt", None)
-    except BrokenCalendarProperty:
-        return None
-    return value if isinstance(value, date) else None
 
 
 def _has_lost_timezone(prop):
@@ -155,14 +142,14 @@ def parse_reply(ics_data, attendee_email):
             continue
         recurrence_id = comp.get("RECURRENCE-ID")
         if recurrence_id is not None:
-            if _date_value(recurrence_id) is None or _has_lost_timezone(recurrence_id):
+            if date_value(recurrence_id) is None or _has_lost_timezone(recurrence_id):
                 return None, ReplyOutcome.UNPARSEABLE_REPLY
             if recurrence_id.params.get("RANGE"):
                 return None, ReplyOutcome.RECURRENCE_NOT_SUPPORTED
         reply_uid = str(uid)
         if len(answers) == MAX_REPLY_ANSWERS:
             break
-        answers.append(Answer(_date_value(recurrence_id), partstat))
+        answers.append(Answer(date_value(recurrence_id), partstat))
     if answers:
         return Reply(uid=reply_uid, attendee=target, answers=tuple(answers)), None
     if saw_uid:
@@ -288,13 +275,18 @@ def set_partstat(event, attendee_email, partstat):
 
 
 def reply_events(stored, reply):
-    """Yield ``(key, VEVENT)`` for each VEVENT of the event of the reply."""
+    """Yield ``(key, VEVENT)`` for each VEVENT of the event of the reply.
+
+    An exception whose RECURRENCE-ID cannot be read is left out, so that it
+    does not stop the answers for the series and the other occurrences.
+    """
     for comp in stored.walk("VEVENT"):
         if str(comp.get("UID") or "") != reply.uid:
             continue
-        recurrence_id = comp.get("RECURRENCE-ID")
-        key = None if recurrence_id is None else recurrence_key(recurrence_id.dt)
-        yield key, comp
+        original_start = date_value(comp.get("RECURRENCE-ID"))
+        if original_start is None and "RECURRENCE-ID" in comp:
+            continue
+        yield _occurrence_key(original_start), comp
 
 
 def answers_by_key(stored, reply):

@@ -2,7 +2,7 @@
 
 import copy
 import itertools
-from datetime import datetime, time, timezone
+from datetime import date, datetime, time, timezone
 
 from dateutil.rrule import rruleset, rrulestr
 from icalendar import vDDDTypes
@@ -29,6 +29,22 @@ def recurrence_key(value):
     return ("instant", value.astimezone(timezone.utc))
 
 
+def date_value(prop):
+    """Return the date or date-time of a property, or None when it has none.
+
+    A repeated property gives None too. So does a value that does not parse,
+    or that is outside the years 1-9999 in UTC.
+    """
+    try:
+        value = getattr(prop, "dt", None)
+        if not isinstance(value, date):
+            return None
+        recurrence_key(value)
+    except (ValueError, OverflowError):
+        return None
+    return value
+
+
 def _as_list(value):
     if value is None:
         return []
@@ -37,11 +53,15 @@ def _as_list(value):
 
 def has_rdate_period(master):
     """Tell if an RDATE of the series is a period, with its own end."""
-    return any(
-        isinstance(item.dt, tuple)
-        for prop in _as_list(master.get("RDATE"))
-        for item in prop.dts
-    )
+    try:
+        return any(
+            isinstance(item.dt, tuple)
+            for prop in _as_list(master.get("RDATE"))
+            for item in prop.dts
+        )
+    except ValueError:
+        # An RDATE does not parse. ``occurrence_override`` refuses the series.
+        return False
 
 
 def _widen(value):
@@ -121,18 +141,26 @@ def occurrence_override(master, recurrence_id):
     ``recurrence_id`` is the original start of the occurrence. The exception is
     a copy of ``master`` at the time of the occurrence, without the recurrence
     rule. Returns None when the event does not repeat, when it has no
-    occurrence at that time, or when its rule cannot be expanded.
+    occurrence at that time, when its dates cannot be read, or when its rule
+    cannot be expanded.
     """
     if master.get("RRULE") is None and master.get("RDATE") is None:
         return None
+    if date_value(master.get("DTSTART")) is None:
+        return None
+    if master.get("DTEND") is not None and date_value(master["DTEND"]) is None:
+        return None
     try:
         start = _find_occurrence(master, recurrence_id)
-    except (ValueError, TypeError):
+        return None if start is None else _override_at(master, start)
+    except (ValueError, TypeError, OverflowError):
         # dateutil refuses a rule that mixes values with and without timezone.
-        return None
-    if start is None:
+        # An occurrence at the end of the year 9999 can overflow.
         return None
 
+
+def _override_at(master, start):
+    """Return the exception VEVENT for the occurrence at ``start``."""
     override = copy.deepcopy(master)
     for name in _RECURRENCE_PROPERTIES:
         override.pop(name, None)
