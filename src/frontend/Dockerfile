@@ -79,12 +79,12 @@ RUN wget -qO /tmp/caddy.tar.gz "https://github.com/caddyserver/caddy/releases/do
     && mv caddy /usr/bin/caddy \
     && rm /tmp/caddy.tar.gz
 
-ARG LPROBE_VERSION=v0.2.0
+ARG LPROBE_VERSION=v0.2.3
 # When upgrading, run
-# for arch in amd64 arm64; do printf "LPROBE_SHA256_%s=%s\n" "$(echo $arch | tr a-z A-Z)" "$(wget -qO- "https://github.com/fivexl/lprobe/releases/download/v0.2.0/lprobe-linux-${arch}" | sha256sum | cut -d' ' -f1)"; done
+# for arch in amd64 arm64; do printf "LPROBE_SHA256_%s=%s\n" "$(echo $arch | tr a-z A-Z)" "$(wget -qO- "https://github.com/fivexl/lprobe/releases/download/v0.2.3/lprobe-linux-${arch}" | sha256sum | cut -d' ' -f1)"; done
 # and update checksums accordingly
-ARG LPROBE_SHA256_AMD64=8b55ddb15c2d8c5e1773c73c1413b26c7041e5836dabdbcef5f806ba6b9d17a2
-ARG LPROBE_SHA256_ARM64=3f31eee19167f23dc64c645021b75306956da245e5b9763c90abd12797d0a72a
+ARG LPROBE_SHA256_AMD64=ebd8f3215d880b22dca6616ee9132c0eff0f146169c5128c9d71bbe21d37fa52
+ARG LPROBE_SHA256_ARM64=c5a3fdeaefb9c169d3a100bfe0402171985e8aa567cbe8acbedeb1e7f6bf2218
 RUN wget -qO /usr/bin/lprobe "https://github.com/fivexl/lprobe/releases/download/${LPROBE_VERSION}/lprobe-linux-${TARGETARCH}" \
     && case "${TARGETARCH}" in \
          amd64) echo "${LPROBE_SHA256_AMD64}  /usr/bin/lprobe" | sha256sum -c - ;; \

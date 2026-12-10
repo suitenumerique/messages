@@ -37,6 +37,7 @@ and this project adheres to
   dev realm adds it to `rest-api`; an existing dev database needs a reset
 - Bump Caddy to 2.11.9 in the Keycloak image, the frontend image and the
   Scalingo post-frontend deploy script
+- Bump lprobe to v0.2.3 in the frontend image
 - Bump Node to 24.22.3, ESLint to 10, TypeScript to 6 and the other npm
   dependencies in the Keycloak theme
 - Bump the Maven dependencies of the bulk-role-membership Keycloak extension
@@ -79,6 +80,10 @@ and this project adheres to
 - Caddy 2.11.9 carries go-jose 4.1.6, which closes GHSA-mgcc-cww5-fp2q; the
   2.11.7 release binary shipped the affected 4.1.5. The FastCGI fixes of
   2.11.8 and 2.11.9 do not apply: neither proxy runs PHP
+- lprobe v0.2.3 is built with Go 1.27.3, golang.org/x/net 0.62.0, grpc 1.85.0
+  and go-jose 4.1.9. They close GO-2026-6604, GO-2026-6612,
+  GHSA-vp52-pcj8-j9qc, GHSA-2v4p-qf9q-27wj and GHSA-mgcc-cww5-fp2q, which
+  v0.2.0 carried
 - The Keycloak image removes `emSign ECC Root CA - G3` from the Java trust
   store after the eMudhra intermediate CA compromise of October 2026. The
   Comodo `AAA Certificate Services` root is already absent from the base image
